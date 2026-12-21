@@ -3,7 +3,7 @@ name: ple-engineering-agent
 # Before submission, switch model_api to a single google-cloud/<id> model
 # (e.g. google-cloud/claude-opus-5-5) and remove model_base_url.
 # See docs/models.md in the official PLE repo for the full eligible list.
-model_api: openai-compatible/nemotron-3.5-super-vl
+model_api: openai-compatible/google/gemma-3-12b-it
 model_base_url: https://integrate.api.nvidia.com/v1
 install: >-
   uv venv --python 3.12 /opt/harness/venv

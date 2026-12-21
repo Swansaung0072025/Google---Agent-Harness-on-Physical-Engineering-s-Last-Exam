@@ -312,7 +312,12 @@ class EngineeringOrchestrator:
     # Phase 5 — Execution
     # ------------------------------------------------------------------ #
     async def _phase5_execute(self) -> None:
-        """Execute the plan: hand off to the model with bash/read/write tools."""
+        """Execute the plan: hand off to the model with bash/read/write tools.
+
+        Runs a multi-turn tool-calling loop: the model requests tools, we
+        execute them in the task container, feed results back, and repeat
+        until the model finishes with a summary or time runs out.
+        """
         # Build the reasoning prompt with the task and inventory context.
         inventory_summary = "\n".join(
             f"  {e['rel']} ({e['type']})" for e in self.inventory[:50]
@@ -357,29 +362,38 @@ class EngineeringOrchestrator:
         ]
 
         left = self.session.time_left()
-        wrap_up = left is not None and left < 240
-        result = await self.client.complete(
-            messages=messages,
-            tools=tools,
-            tool_choice="none" if wrap_up else "auto",
-            wrap_up=wrap_up,
-            time_left_sec=left,
-        )
+        max_iters = 25  # safety cap on tool-calling turns per task
+        for iteration in range(max_iters):
+            wrap_up = left is not None and left < 240
+            result = await self.client.complete(
+                messages=messages,
+                tools=tools,
+                tool_choice="none" if wrap_up else "auto",
+                wrap_up=wrap_up,
+                time_left_sec=left,
+            )
 
-        if not result["ok"]:
-            await self.session.log(f"Model call failed: {result.get('error')}")
-            self.telemetry.record_failure("model", str(result.get("error")))
-            return
+            if not result["ok"]:
+                await self.session.log(f"Model call failed: {result.get('error')}")
+                self.telemetry.record_failure("model", str(result.get("error")))
+                return
 
-        # Execute any tool calls the model requested.
-        for call in result.get("tool_calls", []):
-            await self._dispatch_tool(call)
+            # Record any text the model produced as the running final message.
+            if result["content"]:
+                self.session.final_message = result["content"]
 
-        # Record the model's summary as the running final message.
-        if result["content"]:
-            self.session.final_message = result["content"]
+            tool_calls = result.get("tool_calls", [])
+            if not tool_calls or wrap_up:
+                # Model is done (no tool calls) or wrap-up forced tool_choice=none.
+                return
 
-    async def _dispatch_tool(self, call: dict[str, str]) -> None:
+            # Execute all tool calls this turn (they're independent).
+            for call in tool_calls:
+                await self._dispatch_tool(call, messages)
+
+            left = self.session.time_left()
+
+    async def _dispatch_tool(self, call: dict[str, str], messages: list[dict[str, Any]]) -> None:
         name = call["name"]
         args = json.loads(call["arguments"] or "{}")
         log.info("Tool call: %s %s", name, str(args)[:200])
@@ -404,25 +418,16 @@ class EngineeringOrchestrator:
         else:
             content = f"error: unknown tool {name}"
 
-        # Feed result back to the model for another turn.
-        messages = [
-            {"role": "system", "content": self._system_prompt()},
-            {"role": "user", "content": f"Tool result for {name}:\n{content}\n\nContinue the task or finish with your summary."},
-        ]
+        # Feed result back into the conversation for the next model turn.
+        messages.append({
+            "role": "tool",
+            "tool_call_id": call.get("id", "unknown"),
+            "content": content,
+        })
+        # Track remaining time for deadline-aware execution.
         left = self.session.time_left()
-        wrap_up = left is not None and left < 240
-        result2 = await self.client.complete(
-            messages=messages,
-            tools=tools,
-            tool_choice="none" if wrap_up else "auto",
-            wrap_up=wrap_up,
-            time_left_sec=left,
-        )
-        if result2["ok"] and result2["content"]:
-            self.session.final_message = result2["content"]
-        # Execute any follow-up tool calls.
-        for call2 in result2.get("tool_calls", []):
-            await self._dispatch_tool(call2)
+        if left is not None:
+            messages[-1]["content"] += f"\n[{int(left // 60)} minutes left]"
 
     # ------------------------------------------------------------------ #
     # Phase 6 — Initial Deliverable Creation
