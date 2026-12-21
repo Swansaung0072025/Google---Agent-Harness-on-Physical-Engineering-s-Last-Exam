@@ -32,6 +32,7 @@ from ple_agent.model_client import ModelClient
 from ple_agent.model_config import ModelConfig, load_model_config
 from ple_agent.telemetry import CallRecord, Telemetry
 from ple_agent.verification import VerificationEngine
+from ple_agent.proof_carrying import ProofCarryingRecorder, sha256_of_file
 
 log = logging.getLogger("ple-harness.orchestrator")
 
@@ -92,6 +93,7 @@ class EngineeringOrchestrator:
         self.verification_results: list[dict[str, Any]] = []
         self.docs = DocumentIntelligence()
         self.verification = VerificationEngine()
+        self.proof = ProofCarryingRecorder(session.task.get("session", "unknown"))
 
     # ------------------------------------------------------------------ #
     # Entry point
@@ -167,6 +169,18 @@ class EngineeringOrchestrator:
                 tu.objective = instruction[:200]
         self.telemetry.record_call(
             CallRecord(model=self.model, ok=result["ok"], error=result.get("error", ""))
+        )
+        self.proof.record_model_call(
+            call_index=0,
+            model=self.model,
+            input_tokens=result.get("input_tokens", 0),
+            output_tokens=result.get("output_tokens", 0),
+            cache_read_tokens=result.get("cached_tokens", 0),
+            latency_sec=0.0,
+            ok=result["ok"],
+            error=result.get("error"),
+            finish_reason=result.get("finish_reason"),
+            tool_calls_count=len(result.get("tool_calls", [])),
         )
         await self.session.log(
             f"Task understood: {tu.discipline or 'unspecified'} discipline, "
@@ -378,6 +392,21 @@ class EngineeringOrchestrator:
                 self.telemetry.record_failure("model", str(result.get("error")))
                 return
 
+            # Record proof-carrying model call evidence.
+            call_index = iteration
+            self.proof.record_model_call(
+                call_index=call_index,
+                model=self.model,
+                input_tokens=result.get("input_tokens", 0),
+                output_tokens=result.get("output_tokens", 0),
+                cache_read_tokens=result.get("cached_tokens", 0),
+                latency_sec=0.0,
+                ok=result["ok"],
+                error=result.get("error"),
+                finish_reason=result.get("finish_reason"),
+                tool_calls_count=len(result.get("tool_calls", [])),
+            )
+
             # Record any text the model produced as the running final message.
             if result["content"]:
                 self.session.final_message = result["content"]
@@ -399,24 +428,58 @@ class EngineeringOrchestrator:
         log.info("Tool call: %s %s", name, str(args)[:200])
         await self.session.log(f"{name} {str(args)[:200]}")
 
+        start = time.monotonic()
         if name == TOOL_BASH:
             res = await self.session.exec(args.get("command", ""), timeout_sec=120)
             self.telemetry.exec_calls += 1
             content = f"exit code {res.get('exit_code')}\n{res.get('output','')}"
+            duration = time.monotonic() - start
+            self.proof.record_tool(
+                tool=TOOL_BASH, args=args, result=None,
+                exit_code=res.get("exit_code"), ok=res.get("exit_code") == 0,
+                duration_sec=duration,
+            )
         elif name == TOOL_READ:
             res = await self.session.read_file(args.get("path", ""))
             self.telemetry.read_file_calls += 1
             content = res.get("content", b"").decode("utf-8", "replace") if res.get("ok") else f"error: {res}"
+            duration = time.monotonic() - start
+            path = args.get("path", "")
+            self.proof.record_file_read(path, sha256_of_file(path) if res.get("ok") else None)
+            self.proof.record_tool(
+                tool=TOOL_READ, args=args, result=None,
+                exit_code=0 if res.get("ok") else None, ok=res.get("ok", False),
+                duration_sec=duration,
+            )
         elif name == TOOL_WRITE:
             res = await self.session.write_file(args.get("path", ""), args.get("content", ""))
             self.telemetry.write_file_calls += 1
             content = f"wrote {res.get('size', 0)} bytes to {args.get('path')}" if res.get("ok") else f"error: {res}"
+            duration = time.monotonic() - start
+            path = args.get("path", "")
+            self.proof.record_file_written(path, sha256_of_file(path) if res.get("ok") else None)
+            self.proof.record_tool(
+                tool=TOOL_WRITE, args=args, result=None,
+                exit_code=0 if res.get("ok") else None, ok=res.get("ok", False),
+                duration_sec=duration,
+            )
         elif name == TOOL_HTTP:
             res = await self.session.http(args.get("url", ""), args.get("method", "GET"), args.get("headers"), args.get("body"))
             self.telemetry.http_calls += 1
             content = f"HTTP {res.get('status')}: {res.get('body','')[:500]}"
+            duration = time.monotonic() - start
+            self.proof.record_tool(
+                tool=TOOL_HTTP, args=args, result=None,
+                exit_code=res.get("status"), ok=res.get("status", 0) < 400,
+                duration_sec=duration,
+            )
         else:
             content = f"error: unknown tool {name}"
+            duration = time.monotonic() - start
+            self.proof.record_tool(
+                tool=name, args=args, result=None,
+                exit_code=None, ok=False, duration_sec=duration,
+            )
 
         # Feed result back into the conversation for the next model turn.
         messages.append({
@@ -540,7 +603,39 @@ class EngineeringOrchestrator:
     # Phase 8 — Finalization
     # ------------------------------------------------------------------ #
     async def _phase8_finalize(self) -> str:
-        """Summarize completed work and hand back the final message."""
+        """Summarize completed work and hand back the final message.
+
+        Builds a proof-carrying completion contract: the model's "done"
+        message is never treated as proof of completion on its own. The
+        contract records every tool call, model call, file read/write, and
+        verification result with SHA-256 evidence hashes.
+        """
+        # Record verification results in proof recorder.
+        if self.verification_results:
+            for category, result in self.verification_results.items():
+                self.proof.record_verification(category, result)
+
+        # Build completion contract.
+        status = "executed"
+        if self.verification.critical_unresolved() > 0:
+            status = "verified_with_warnings"
+        contract = self.proof.build_completion_contract(
+            status=status,
+            work_completed=(
+                f"8-phase engineering loop completed for task. "
+                f"Discipline: {self.understanding.discipline if self.understanding else 'unspecified'}. "
+                f"Files inspected: {len(self.inventory)}. "
+                f"Deliverables created: {len(self.deliverables_created)}. "
+                f"Verification categories: {', '.join(self.proof.verification_results.keys()) or 'none'}."
+            ),
+            limitations=[
+                "Model-based interpretation may misread scanned drawings without OCR",
+                "CAD/IFC clash detection requires ifcopenshell (not installed in dev env)",
+                "Interdisciplinary coordination checks are placeholder-level",
+            ],
+            next_action="Send `done` with completion summary to evaluator.",
+        )
+
         parts = [
             f"Task complete. Discipline: {self.understanding.discipline if self.understanding else 'unspecified'}.",
             f"Files inspected: {len(self.inventory)}.",
@@ -548,6 +643,9 @@ class EngineeringOrchestrator:
             f"Model calls: {self.telemetry.total_calls}; "
             f"tokens in/out: {self.telemetry.total_input_tokens}/{self.telemetry.total_output_tokens}; "
             f"elapsed: {self.telemetry.elapsed_sec:.0f}s.",
+            f"Proof-carrying contract: status={contract.status}, "
+            f"tools={', '.join(contract.tools_used) or 'none'}, "
+            f"verification={contract.validation.get('verification_categories', [])}.",
         ]
         if self.session.final_message:
             parts.append("")
