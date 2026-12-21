@@ -1,0 +1,14 @@
+name: ple-engineering-agent
+# DEVELOPMENT CONFIG: local-only model (openai-compatible) for dev runs.
+# Before submission, switch model_api to a single google-cloud/<id> model
+# (e.g. google-cloud/claude-opus-5-5) and regenerate artifacts/ with it.
+# See docs/models.md in the official PLE repo for the full eligible list.
+model_api: openai-compatible/nemotron-3.5-super-vl
+install: >-
+  uv venv --python 3.12 /opt/harness/venv
+  && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
+serve: /opt/harness/venv/bin/python {src}/serve.py
+env:
+  LOG_LEVEL: "info"
+  REASONING_EFFORT: "high"
+  MAX_OUTPUT_TOKENS: "32000"
