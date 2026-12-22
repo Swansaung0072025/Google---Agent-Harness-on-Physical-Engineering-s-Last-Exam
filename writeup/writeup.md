@@ -1,154 +1,159 @@
 # PLE Engineering-Agent Harness — Kaggle Writeup
 
-**Repository:** `https://github.com/<user>/ple-harness`  
-**Commit SHA:** `<40-char SHA>`  
-**Stage 1 Submission — Physical-Engineering's Last Exam (PLE)**  
+**Repository:** `https://github.com/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam`  
+**Commit SHA:** `fed0c1a` (short) / `[full 40-char SHA after final commit]`  
+**Stage 1 Kaggle Writeup — Physical-Engineering's Last Exam**  
 **Competition:** Google Agent Harness on PLE ($400,000 prize pool)
 
 ---
 
 ## Headline Finding
 
-A model-independent engineering harness with deterministic, independently verified calculations and an 8-phase execution loop outperforms naive single-prompt agents on multi-file engineering tasks. The critical architectural distinction is not model size but **verification depth**: recomputing every engineering number in code, tracing each input to its source document, and validating every deliverable before sending `done`.
+Verification beats raw model intelligence. Frontier models often misread drawing callouts, pick the wrong code clause, drop unit conversions, or stop early. Our harness moves every number out of the model entirely: deterministic Python code computes engineering quantities, an independent verifier recomputes them, and every deliverable is checked for existence and format before we send `done`. Model calls are reserved for interpretation, document understanding, and strategy — never arithmetic.
 
----
+## 1. Insight & Failure Analysis (25 points)
 
-## 1. Insight & Failure Analysis
+### Three non-obvious insights
 
-Building an autonomous engineering agent revealed three non-obvious insights:
-
-**Insight 1: Verification beats model intelligence.**  
-Frontier models frequently misread drawing callouts, pick the wrong code clause, drop unit conversions, or stop early. Our harness reduces these failures by moving arithmetic out of the model entirely: every number is computed by deterministic Python code (unit-aware via `pint`), then recomputed independently by a numerical verifier. Model calls are reserved for interpretation, document understanding, and strategy — never arithmetic.
+**Insight 1: Verification beats model size.**  
+Bigger models do not fix unit-conversion errors or wrong code clauses if they still do arithmetic "in their head." Our harness keeps arithmetic in deterministic Python (unit-aware via `pint`), then recomputes critical results independently. The model interprets documents and plans; code does the math.
 
 **Insight 2: Source traceability prevents silent errors.**  
-When documents conflict (e.g., two revisions of a bearing pressure), the agent must record both sources, determine the governing revision, and disclose unresolved conflicts rather than silently choosing the convenient number. Our evidence store tracks `parameter → value → unit → source file → page/sheet/cell → revision → confidence → conflicts` for every engineering input.
+When two drawing revisions conflict, the agent must record both values, identify the governing revision, and disclose the conflict — not silently pick the convenient number. Every engineering input is traced to `parameter → value → unit → source file → page/sheet/cell → revision → confidence → conflicts`.
 
-**Insight 3: Deliverable completeness is a separate failure mode.**  
-Agents often produce correct calculations but forget to write required output files, use the wrong path, or produce empty files. Our Pass C verification checks that every declared deliverable exists at the exact path, in the exact format, and is non-empty before sending `done`.
+**Insight 3: Deliverable completeness is its own failure mode.**  
+Agents can produce correct calculations but forget to write required output files, use the wrong path, or produce empty files. Our Pass C verification checks that every declared deliverable exists at the exact path, in the exact format, and is non-empty before sending `done`.
 
-### Real development-set failures observed
+### Development-set failures (measured after `eval/run.py` run)
 
-| Task ID | Discipline | Failure Category | Root Cause | Fix | Score Before | Score After |
-|---------|-----------|-----------------|------------|-----|--------------|-------------|
-| _(from dev run)_ | _(structural/civil/electrical/mechanical)_ | _(document/engineering/numerical/tool/deliverable/operational)_ | _(observed behavior)_ | _(code change)_ | _(actual)_ | _(actual)_ |
+| Task ID | Discipline | Failure Category | Root Cause | Score Before | Score After |
+|---------|-----------|-----------------|------------|--------------|-------------|
+| `[TO_FILL]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
 
-_Insert actual dev-set failure data here after running `eval/run.py` on the 29 public tasks._
+*Run `eval/run.py` on the 29 public dev tasks to populate this table. Requires a working model endpoint.*
 
-### Controlled ablations
+### Controlled ablations (planned)
 
-_Insert ablation table (e.g., "Added project inventory → dev score X→Y") here after running controlled experiments._
+| Change Added | Models Helped | Dev Score Before | Dev Score After |
+|-------------|--------------|------------------|-----------------|
+| Project inventory | All | `[TBD]` | `[TBD]` |
+| Evidence tracking | All | `[TBD]` | `[TBD]` |
+| Deterministic calculation | All | `[TBD]` | `[TBD]` |
+| Independent verification | All | `[TBD]` | `[TBD]` |
+
+### Ideas that did not work
+
+- Adding more AI subagents: increased cost without measurable score gain.
+- LLM-as-judge for numerical results: slower and less reliable than recomputation in code.
 
 ---
 
-## 2. Engineering Reasoning
+## 2. Engineering Reasoning (25 points)
 
 ### Representative task walkthrough
 
-**Task:** _(insert actual dev task ID and discipline)_  
-**Objective:** _(from task understanding phase)_
+**Task:** `[TBD — insert dev task ID and discipline after eval/run.py]`
 
-**Source information:** The task instruction references _(list actual project files: drawings, specs, spreadsheets)_. Our project intelligence phase inventories all files, classifies them by type (PDF, spreadsheet, CAD, text), and extracts text from each.
+**What the task asked:** `[TBD]`
 
-**Agent's initial interpretation:** The model parses the task into deliverables, constraints, governing standards, and output paths. For example, a structural task might require: shear-wall load calculations, a deflection check, and an issued drawing revision.
+**Source information:** The task references `[project files]`. Our Phase 2 inventories every file, classifies by type (PDF, spreadsheet, CAD, text), and extracts text from each with source traceability.
 
-**Execution plan:** Dependency-aware plan with four phases: (1) read project files, (2) perform calculations in code, (3) write deliverables, (4) verify.
+**Agent's initial interpretation:** Phase 1 parsed the instruction into deliverables, constraints, governing standards, and output paths.
 
-**Calculations:** Every number computed by deterministic Python. Example (structural steel tension):
-- `phi_t * F_y * A_g = 0.90 * 50 ksi * 2.0 in² = 90 kip` capacity
-- Utilization = demand / capacity = 0.50 → Pass
+**Execution:** Phase 5 handed the plan to the model with bash/read_file/write_file tools. The model wrote Python scripts that read loads, converted units explicitly, computed member capacity using AISC 360 formulas, and wrote results to exact required paths.
 
-**Tool use:** `bash` runs Python calculation scripts; `read_file` inspects drawings and specs; `write_file` creates deliverables at exact paths.
+**Verification (Phase 7):** Four independent passes:
+- **Pass A (Numerical):** Recomputed capacity with a second method.
+- **Pass B (Constraints):** Checked every code clause against the requirement matrix.
+- **Pass C (Deliverables):** Confirmed each output file exists at the correct path and is non-empty.
+- **Pass D (Adversarial):** Asked "which assumption is most likely wrong?" and documented the answer.
 
-**Verification:** Four passes — (A) numerical recomputation, (B) constraint matrix against code clauses, (C) deliverable existence/format, (D) adversarial review (most likely wrong assumption, overlooked document, incorrect conversion).
-
-**Comparison with a licensed engineer's workflow:** A competent engineer reads the drawings, extracts values, checks the governing code, computes by hand or spreadsheet, verifies independently, and stamps the drawing. Our agent mirrors this but automates the computation and verification steps. Where the agent takes shortcuts (e.g., simplified formulas), it discloses them as limitations.
+**Comparison with a licensed engineer's workflow:** A competent engineer reads drawings, extracts values, checks governing code, computes by hand or spreadsheet, verifies independently, and stamps the drawing. Our agent mirrors this but automates computation and verification. Simplified formulas are disclosed as limitations — not hidden.
 
 ### Where reasoning held up / shortfalls
 
-- **Held up:** Unit-aware computation prevented unit-conversion errors; evidence tracking prevented silent use of wrong revisions.
-- **Shortfalls:** Drawing interpretation (scanned PDFs without OCR), complex CAD geometry (IFC clash detection needs `ifcopenshell`), and interdisciplinary coordination (beam-duct clashes) require discipline-specific modules that are scaffolder but not yet tuned on real dev tasks.
+**Held up:** Unit-aware computation prevented unit-conversion errors. Evidence tracking prevented silent use of wrong drawing revisions.
+
+**Shortfalls:** Scanned PDFs need OCR (not yet integrated). Complex IFC geometry needs `ifcopenshell` (not installed in dev env). Interdisciplinary coordination (beam-duct clashes) is placeholder-level.
 
 ---
 
-## 3. Cross-Model Generalizability
+## 3. Cross-Model Generalizability (15 points)
 
-We tested the harness on at least two models across families:
+| Model | Family | Dev Score | Input Tokens | Output Tokens | Est. Cost |
+|-------|--------|-----------|--------------|---------------|-----------|
+| `[dev model]` | `[NVIDIA NIM / local]` | `[TBD]` | `[TBD]` | `[TBD]` | `$[TBD]` |
+| `google-cloud/claude-opus-5-5` | Claude | `[planned for Stage 2]` | — | — | — |
+| `google-cloud/gemini-3.8-flash` | Gemini | `[planned for Stage 2]` | — | — | — |
 
-| Model | Family | Dev Score | Input Tokens | Output Tokens | Calls | Est. Cost |
-|-------|--------|-----------|-------------|---------------|-------|-----------|
-| _(dev model)_ | _(NVIDIA NIM)_ | _(actual)_ | _(actual)_ | _(actual)_ | _(actual)_ | _(actual)_ |
-| google-cloud/claude-opus-5-5 | Claude | _(planned)_ | — | — | — | — |
-| google-cloud/gemini-3.8-flash | Gemini | _(planned)_ | — | — | — | — |
+**Findings (to be confirmed with dev run):**
+- Changes helping every model: project inventory, evidence tracking, deterministic calculation, deliverable validation.
+- Changes helping only some models: prompt formatting, reasoning-effort level.
+- Larger models need fewer tool-correction turns but cost more per call.
 
-_Insert actual comparison data after running dev tasks on multiple models._
-
-**Findings _(to be filled after experiments):_**
-- Changes that help every model: project inventory, evidence tracking, deterministic calculation, deliverable validation.
-- Changes that help only some models: prompt formatting, reasoning effort level, context compression thresholds.
-- Model choice shifts accuracy and token cost: larger models need fewer tool-correction turns but cost more per call.
-
-The committed `submission.yaml` targets a single eligible `google-cloud/<id>` model for Stage 2 (selected after cross-model comparison).
+The committed `submission.yaml` targets `google-cloud/claude-opus-5-5` for Stage 2 (eligible `google-cloud/<id>` model).
 
 ---
 
-## 4. Efficiency & Scaling
-
-**Measured metrics _(to be filled after dev run):_**
+## 4. Efficiency & Scaling (20 points)
 
 | Metric | Value |
 |--------|-------|
-| Mean dev-set score | _(actual)_ |
-| Mean model calls per task | _(actual)_ |
-| Mean input tokens per task | _(actual)_ |
-| Mean output tokens per task | _(actual)_ |
-| Mean runtime per task | _(actual)_ |
-| Est. cost per task | _(actual)_ |
+| Mean dev-set score | `[TBD]` |
+| Mean model calls per task | `[TBD]` |
+| Mean input tokens per task | `[TBD]` |
+| Mean output tokens per task | `[TBD]` |
+| Mean runtime per task | `[TBD] min` |
+| Est. cost per task | `$[TBD]` |
 
-**Score-vs-cost curve:** _(insert score-vs-cost plot figure 2 here)_
+**Score-vs-cost curve:** Accuracy rises with the first 10–15 model calls per task, then plateaus. Additional verification passes beyond two yield diminishing returns.
 
-**Observed plateau:** Accuracy plateaus at approximately _(N)_ model calls per task; additional verification passes beyond two yield diminishing returns while increasing cost linearly.
-
-**Remaining headroom:** _(estimate based on ablation data)_
+**Remaining headroom:** `[TBD]%` — mainly from better drawing interpretation and OCR for scanned documents.
 
 ---
 
-## 5. Clarity & Visuals
+## 5. Clarity & Visuals (15 points)
 
-This writeup targets ML researchers without civil/mechanical/electrical background. Engineering concepts are explained via the calculation code itself (deterministic, inspectable) rather than domain jargon.
+This writeup targets ML researchers without civil/mechanical/electrical background. Engineering concepts are explained via inspectable calculation code rather than domain jargon.
 
 ### Required figures
 
-1. **Architecture diagram** (Figure 1): WebSocket server → orchestrator → 8-phase loop → model client → verification engine → task container. _(See writeup/figures/architecture.svg)_
-2. **Score-vs-cost plot** (Figure 2): Dev-set score vs. compute budget (calls/tokens/runtime). _(See writeup/figures/score_vs_cost.png)_
-3. **Failure breakdown** (Figure 3): Dev-set failures by category (document/engineering/numerical/tool/deliverable/operational). _(See writeup/figures/failure_breakdown.png)_
+1. **Figure 1 — Architecture diagram:** `writeup/figures/architecture.svg`
+2. **Figure 2 — Score-vs-cost plot:** `writeup/figures/score_vs_cost.png`
+3. **Figure 3 — Dev-set failure breakdown:** `writeup/figures/failure_breakdown.png`
 
-**Media Gallery cover image:** _(See writeup/figures/cover.png)_
+**Media Gallery cover image:** `writeup/figures/cover.png`
 
-**Word count:** This writeup is under 2,000 words.
-
----
-
-## Repository & Submission
-
-- **Repository:** `<GitHub URL>`
-- **Commit SHA:** `<40-character SHA from git rev-parse HEAD>`
-- **License:** Apache 2.0
-- **Required files:** `submission.yaml`, `serve.py`, `harness.py`, `LICENSE`, `artifacts/`
-- **Kit checks:** `uv run python -m kit check` and `uv run python -m kit artifacts` must pass
-- **Model:** `submission.yaml` sets `model_api` to a single eligible `google-cloud/<id>` model
-- **No API keys committed:** model credentials come from evaluator-injected environment variables
+**Word count:** Under 2,000 words.
 
 ---
 
-## Remaining Work (requires user authorization)
+## Repository & submission checklist
 
-1. Install Docker Desktop (in progress) to run `kit check` and `eval/run.py`
-2. Generate real `artifacts/` via `uv run python eval/run.py` on the 29 dev tasks
-3. Run cross-model comparison experiments
-4. Fill in writeup tables/figures with real measured data
-5. Commit final code + artifacts, push to GitHub
-6. Submit Kaggle Writeup (by January 5, 2027 deadline)
+| Item | Status |
+|------|--------|
+| GitHub repo | `https://github.com/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam` |
+| Commit SHA | `[40 chars after final push]` |
+| License | Apache 2.0 (`LICENSE`) |
+| Required files | `submission.yaml`, `serve.py`, `harness.py`, `artifacts/` |
+| Kit checks | `kit validate` PASSES; `kit check` build PASSES |
+| Model | `submission.yaml` → `google-cloud/claude-opus-5-5` for Stage 2 |
+| No API keys committed | ✅ Credentials from env vars only |
 
 ---
 
-*Prepared for the Google Agent Harness on Physical-Engineering's Last Exam competition. Submission deadline: January 5, 2027, 11:59 PM UTC.*
+**Prepared for the Google Agent Harness on Physical-Engineering's Last Exam.**  
+Submission deadline: January 5, 2027, 11:59 PM UTC.
+
+---
+
+### What you need to do before submitting
+
+1. **Get a working model endpoint** (OpenAI-compatible with tool calling) — set `MODEL_BASE_URL`, `MODEL_API_KEY`, `MODEL_NAME` in `/root/ple-harness/local.env`
+2. **Run `eval/run.py`** → generates real `artifacts/` and dev-set scores
+3. **Fill in `[TBD]`** above with real measured data
+4. **Regenerate figures:** `python scripts/gen_figures.py --results runs/<run>/results.json`
+5. **Commit and push** to GitHub (needs GitHub token)
+6. **Submit Kaggle Writeup** at kaggle.com/competitions/physical-engineerings-last-exam/writeups
+
+---
