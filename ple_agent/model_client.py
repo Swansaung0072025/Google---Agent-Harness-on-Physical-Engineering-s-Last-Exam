@@ -88,7 +88,7 @@ class ModelClient:
                 # Call still running when wrap-up started; let the loop continue.
                 continue
             except APIError as exc:
-                if not self._retry(exc, waits, nudge, until, left):
+                if not await self._retry(exc, waits, nudge, until, left):
                     return {"ok": False, "error": str(exc), "content": "", "tool_calls": []}
                 nudge += 1
                 continue
@@ -134,7 +134,7 @@ class ModelClient:
                 "cached_tokens": record.cache_read_tokens,
             }
 
-    def _retry(
+    async def _retry(
         self,
         exc: APIError,
         waits,
@@ -156,7 +156,7 @@ class ModelClient:
         if wait <= 0:
             return False
         self.telemetry.retries += 1
-        asyncio.get_event_loop().create_task(asyncio.sleep(wait))
+        await asyncio.sleep(wait)
         return True
 
     @staticmethod

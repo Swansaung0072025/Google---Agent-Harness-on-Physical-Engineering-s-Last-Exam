@@ -1,10 +1,10 @@
 name: ple-engineering-agent
-# DEVELOPMENT CONFIG: local-only model (openai-compatible) for dev runs.
+# LOCAL DEVELOPMENT ONLY — not competition-eligible.
 # Before submission, switch model_api to a single google-cloud/<id> model
 # (e.g. google-cloud/claude-opus-5-5) and remove model_base_url.
 # See docs/models.md in the official PLE repo for the full eligible list.
-model_api: openai-compatible/google/gemma-3-12b-it
-model_base_url: https://integrate.api.nvidia.com/v1
+model_api: openai-compatible/deepseek-ai/DeepSeek-V4.1-Flash:cheapest
+model_base_url: https://router.huggingface.co/v1
 install: >-
   uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
