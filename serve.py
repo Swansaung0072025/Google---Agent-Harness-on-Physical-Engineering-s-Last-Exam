@@ -31,6 +31,10 @@ import taskbridge
 SRC = Path(__file__).resolve().parent
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
+# Make prompts package importable (engineering_prompts.py lives there).
+PROMPTS_DIR = SRC / "prompts"
+if str(PROMPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(PROMPTS_DIR))
 
 from ple_agent.orchestrator import EngineeringOrchestrator  # noqa: E402
 from ple_agent.telemetry import Telemetry  # noqa: E402

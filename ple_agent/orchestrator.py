@@ -32,7 +32,17 @@ from ple_agent.model_client import ModelClient
 from ple_agent.model_config import ModelConfig, load_model_config
 from ple_agent.telemetry import CallRecord, Telemetry
 from ple_agent.verification import VerificationEngine
+from ple_agent.mcp_client import MCPManager
 from ple_agent.proof_carrying import ProofCarryingRecorder, sha256_of_file
+from prompts.engineering_prompts import (  # noqa: E402
+    TASK_UNDERSTANDING_SYSTEM,
+    TASK_UNDERSTANDING_USER_TEMPLATE,
+    EXECUTION_SYSTEM,
+    EXECUTION_USER_TEMPLATE,
+    ADVERSARIAL_REVIEW_SYSTEM,
+    ADVERSARIAL_REVIEW_QUESTIONS,
+    DISCIPLINE_PROMPTS,
+)
 
 log = logging.getLogger("ple-harness.orchestrator")
 
@@ -41,6 +51,7 @@ TOOL_BASH = "bash"
 TOOL_READ = "read_file"
 TOOL_WRITE = "write_file"
 TOOL_HTTP = "http"
+TOOL_MCP = "mcp"
 
 
 @dataclass
@@ -94,6 +105,7 @@ class EngineeringOrchestrator:
         self.docs = DocumentIntelligence()
         self.verification = VerificationEngine()
         self.proof = ProofCarryingRecorder(session.task.get("session", "unknown"))
+        self.mcp = MCPManager(session)
 
     # ------------------------------------------------------------------ #
     # Entry point
@@ -134,22 +146,12 @@ class EngineeringOrchestrator:
     # ------------------------------------------------------------------ #
     async def _phase1_understand(self, instruction: str) -> TaskUnderstanding:
         """Parse the task into a structured requirement checklist."""
-        prompt = (
-            "You are a senior engineering project manager. Parse the following "
-            "engineering task instruction into a structured requirement checklist.\n\n"
-            "TASK INSTRUCTION:\n"
-            f"{instruction}\n\n"
-            "Return ONLY a JSON object with these keys:\n"
-            "  objective: one-sentence statement of what must be produced\n"
-            "  deliverables: list of {path, format} for every required output file\n"
-            "  output_paths: list of exact file paths that must exist when done\n"
-            "  discipline: one of structural, civil, electrical, mechanical\n"
-            "  constraints: list of explicit constraints (units, codes, limits)\n"
-            "  standards: list of governing standards or code clauses named\n"
-            "  time_limit_sec: integer seconds if a deadline is stated, else null\n"
-        )
+        prompt = TASK_UNDERSTANDING_USER_TEMPLATE.format(instruction=instruction)
         result = await self.client.complete(
-            messages=[{"role": "user", "content": prompt}],
+            messages=[
+                {"role": "system", "content": TASK_UNDERSTANDING_SYSTEM},
+                {"role": "user", "content": prompt},
+            ],
             tools=None,
             tool_choice="none",
         )
@@ -217,6 +219,16 @@ class EngineeringOrchestrator:
             self.telemetry.record_failure("tool", f"file discovery: {listing.get('output','')}")
         self.telemetry.exec_calls += 1
         await self.session.log(f"Project inventory: {len(files)} file(s) under {workdir}")
+
+        # Discover MCP servers declared in the task message.
+        await self.mcp.discover_all()
+        if self.mcp.clients:
+            mcp_summary = ", ".join(
+                f"{c.name}({len(c.tools)} tools)" for c in self.mcp.clients
+            )
+            await self.session.log(f"MCP servers: {mcp_summary}")
+        self.telemetry.http_calls += len(self.mcp.clients)
+
         return files
 
     @staticmethod
@@ -336,24 +348,20 @@ class EngineeringOrchestrator:
         inventory_summary = "\n".join(
             f"  {e['rel']} ({e['type']})" for e in self.inventory[:50]
         )
-        prompt = (
-            f"TASK: {self.understanding.objective if self.understanding else ''}\n"
-            f"DISCIPLINE: {self.understanding.discipline if self.understanding else ''}\n"
-            f"REQUIRED DELIVERABLES:\n"
-            + "\n".join(f"  - {d.get('path','')} ({d.get('format','')})" for d in (self.understanding.deliverables if self.understanding else []))
-            + f"\n\nPROJECT FILES (first 50 of {len(self.inventory)}):\n{inventory_summary}\n"
-            "\nYou have three tools: bash (run commands), read_file, write_file. "
-            "Work through the task step by step. Use bash for calculations "
-            "(write Python scripts and run them), read_file to inspect project "
-            "documents, and write_file to create each deliverable exactly where "
-            "the task asks. Recompute every number in code — never do arithmetic "
-            "by hand. When you have created all deliverables and verified them, "
-            "reply without calling a tool: a summary of each deliverable, its "
-            "path, and the key results."
+        deliverables_text = "\n".join(
+            f"  - {d.get('path','')} ({d.get('format','')})"
+            for d in (self.understanding.deliverables if self.understanding else [])
+        )
+        prompt = EXECUTION_USER_TEMPLATE.format(
+            objective=self.understanding.objective if self.understanding else "",
+            discipline=self.understanding.discipline if self.understanding else "",
+            deliverables=deliverables_text,
+            total=len(self.inventory),
+            inventory=inventory_summary,
         )
 
         messages = [
-            {"role": "system", "content": self._system_prompt()},
+            {"role": "system", "content": EXECUTION_SYSTEM},
             {"role": "user", "content": prompt},
         ]
 
@@ -373,7 +381,22 @@ class EngineeringOrchestrator:
                 "description": "Create or overwrite a file; parent folders are created automatically.",
                 "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]},
             }},
+            {"type": "function", "function": {
+                "name": TOOL_MCP,
+                "description": "Call a tool on an MCP document server (PDF, spreadsheet, CAD, email, etc.).",
+                "parameters": {"type": "object", "properties": {"tool_name": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["tool_name", "arguments"]},
+            }},
         ]
+        # Add relevant MCP server tool schemas as direct tools.
+        for schema in self.mcp.all_relevant_schemas():
+            tools.append({
+                "type": "function",
+                "function": {
+                    "name": schema["name"],
+                    "description": f"[{schema['server']}] {schema.get('description', '')}",
+                    "parameters": schema.get("inputSchema", {"type": "object", "properties": {}}),
+                },
+            })
 
         left = self.session.time_left()
         max_iters = 25  # safety cap on tool-calling turns per task
@@ -471,6 +494,18 @@ class EngineeringOrchestrator:
             self.proof.record_tool(
                 tool=TOOL_HTTP, args=args, result=None,
                 exit_code=res.get("status"), ok=res.get("status", 0) < 400,
+                duration_sec=duration,
+            )
+        elif name == TOOL_MCP:
+            tool_name = args.get("tool_name", "")
+            mcp_args = args.get("arguments", {})
+            res = await self.mcp.call(tool_name, mcp_args)
+            self.telemetry.http_calls += 1
+            content = json.dumps(res)[:2000] if isinstance(res, dict) else str(res)
+            duration = time.monotonic() - start
+            self.proof.record_tool(
+                tool=f"mcp:{tool_name}", args=mcp_args, result=None,
+                exit_code=0 if res.get("ok") else None, ok=res.get("ok", False),
                 duration_sec=duration,
             )
         else:
@@ -590,6 +625,16 @@ class EngineeringOrchestrator:
             risk="high",
             action="Identify governing revision from project correspondence.",
         )
+
+        # Add adversarial review questions from prompt templates.
+        for q in ADVERSARIAL_REVIEW_QUESTIONS:
+            v.quality.add(
+                area="adversarial",
+                question=q,
+                finding="Pending task-specific evidence review.",
+                risk="medium",
+                action="Investigate before finalizing deliverables.",
+            )
 
         self.verification_results = v.run_all()
         await self.session.log(
