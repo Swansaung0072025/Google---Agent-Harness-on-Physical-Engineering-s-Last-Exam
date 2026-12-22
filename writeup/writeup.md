@@ -1,7 +1,7 @@
 # PLE Engineering-Agent Harness — Kaggle Writeup
 
 **Repository:** `https://github.com/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam`  
-**Commit SHA:** `b1184e98b394966afa7372ced4caaa4d70b23116` (full 40-char SHA)  
+**Commit SHA:** `785c08290f03c186f9cc4dc2e9bc79807b081b24` (full 40-char SHA)  
 **Stage 1 Kaggle Writeup — Physical-Engineering's Last Exam**  
 **Competition:** Google Agent Harness on PLE ($400,000 prize pool)
 
