@@ -1,10 +1,8 @@
 name: ple-engineering-agent
-# LOCAL DEVELOPMENT ONLY — not competition-eligible.
-# Before submission, switch model_api to a single google-cloud/<id> model
-# (e.g. google-cloud/claude-opus-5-5) and remove model_base_url.
-# See docs/models.md in the official PLE repo for the full eligible list.
-model_api: openai-compatible/mock-model
-model_base_url: https://llm.example.org/v1
+# COMPETITION CONFIG: eligible google-cloud/<id> model for Stage 2 submission.
+# The evaluator injects model credentials and base URL at runtime.
+# For local development, use --model-base-url to override model_base_url.
+model_api: google-cloud/claude-opus-5-5
 install: >-
   uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt

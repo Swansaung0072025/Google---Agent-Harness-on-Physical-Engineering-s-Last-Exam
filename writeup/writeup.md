@@ -1,7 +1,7 @@
 # PLE Engineering-Agent Harness — Kaggle Writeup
 
 **Repository:** `https://github.com/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam`  
-**Commit SHA:** `785c08290f03c186f9cc4dc2e9bc79807b081b24` (full 40-char SHA)  
+**Commit SHA:** `a67e67bdaf8ce8fcbdb7d077e7aedacc09165c1f` (full 40-char SHA)  
 **Stage 1 Kaggle Writeup — Physical-Engineering's Last Exam**  
 **Competition:** Google Agent Harness on PLE ($400,000 prize pool)
 
@@ -133,7 +133,7 @@ This writeup targets ML researchers without civil/mechanical/electrical backgrou
 | Item | Status |
 |------|--------|
 | GitHub repo | `https://github.com/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam` |
-| Commit SHA | `[40 chars after final push]` |
+| Commit SHA | `a67e67bdaf8ce8fcbdb7d077e7aedacc09165c1f` |
 | License | Apache 2.0 (`LICENSE`) |
 | Required files | `submission.yaml`, `serve.py`, `harness.py`, `artifacts/` |
 | Kit checks | `kit validate` PASSES; `kit check` build PASSES |
