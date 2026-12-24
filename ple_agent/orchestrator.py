@@ -400,6 +400,8 @@ class EngineeringOrchestrator:
 
         left = self.session.time_left()
         max_iters = 25  # safety cap on tool-calling turns per task
+        consecutive_failures = 0
+        max_consecutive_failures = 5
         for iteration in range(max_iters):
             wrap_up = left is not None and left < 240
             result = await self.client.complete(
@@ -413,7 +415,15 @@ class EngineeringOrchestrator:
             if not result["ok"]:
                 await self.session.log(f"Model call failed: {result.get('error')}")
                 self.telemetry.record_failure("model", str(result.get("error")))
-                return
+                consecutive_failures += 1
+                if consecutive_failures >= max_consecutive_failures:
+                    await self.session.log("Too many consecutive model failures, stopping execution")
+                    return
+                # Brief pause before retrying
+                await asyncio.sleep(2)
+                continue
+
+            consecutive_failures = 0  # Reset on success
 
             # Record proof-carrying model call evidence.
             call_index = iteration
@@ -452,69 +462,78 @@ class EngineeringOrchestrator:
         await self.session.log(f"{name} {str(args)[:200]}")
 
         start = time.monotonic()
-        if name == TOOL_BASH:
-            res = await self.session.exec(args.get("command", ""), timeout_sec=120)
-            self.telemetry.exec_calls += 1
-            content = f"exit code {res.get('exit_code')}\n{res.get('output','')}"
+        try:
+            if name == TOOL_BASH:
+                res = await self.session.exec(args.get("command", ""), timeout_sec=120)
+                self.telemetry.exec_calls += 1
+                content = f"exit code {res.get('exit_code')}\n{res.get('output','')}"
+                duration = time.monotonic() - start
+                self.proof.record_tool(
+                    tool=TOOL_BASH, args=args, result=None,
+                    exit_code=res.get("exit_code"), ok=res.get("exit_code") == 0,
+                    duration_sec=duration,
+                )
+            elif name == TOOL_READ:
+                res = await self.session.read_file(args.get("path", ""))
+                self.telemetry.read_file_calls += 1
+                content = res.get("content", b"").decode("utf-8", "replace") if res.get("ok") else f"error: {res}"
+                duration = time.monotonic() - start
+                path = args.get("path", "")
+                self.proof.record_file_read(path, sha256_of_file(path) if res.get("ok") else None)
+                self.proof.record_tool(
+                    tool=TOOL_READ, args=args, result=None,
+                    exit_code=0 if res.get("ok") else None, ok=res.get("ok", False),
+                    duration_sec=duration,
+                )
+            elif name == TOOL_WRITE:
+                res = await self.session.write_file(args.get("path", ""), args.get("content", ""))
+                self.telemetry.write_file_calls += 1
+                content = f"wrote {res.get('size', 0)} bytes to {args.get('path')}" if res.get("ok") else f"error: {res}"
+                duration = time.monotonic() - start
+                path = args.get("path", "")
+                self.proof.record_file_written(path, sha256_of_file(path) if res.get("ok") else None)
+                self.proof.record_tool(
+                    tool=TOOL_WRITE, args=args, result=None,
+                    exit_code=0 if res.get("ok") else None, ok=res.get("ok", False),
+                    duration_sec=duration,
+                )
+            elif name == TOOL_HTTP:
+                res = await self.session.http(args.get("url", ""), args.get("method", "GET"), args.get("headers"), args.get("body"))
+                self.telemetry.http_calls += 1
+                content = f"HTTP {res.get('status')}: {res.get('body','')[:500]}"
+                duration = time.monotonic() - start
+                self.proof.record_tool(
+                    tool=TOOL_HTTP, args=args, result=None,
+                    exit_code=res.get("status"), ok=res.get("status", 0) < 400,
+                    duration_sec=duration,
+                )
+            elif name == TOOL_MCP:
+                tool_name = args.get("tool_name", "")
+                mcp_args = args.get("arguments", {})
+                res = await self.mcp.call(tool_name, mcp_args)
+                self.telemetry.http_calls += 1
+                content = json.dumps(res)[:2000] if isinstance(res, dict) else str(res)
+                duration = time.monotonic() - start
+                self.proof.record_tool(
+                    tool=f"mcp:{tool_name}", args=mcp_args, result=None,
+                    exit_code=0 if res.get("ok") else None, ok=res.get("ok", False),
+                    duration_sec=duration,
+                )
+            else:
+                content = f"error: unknown tool {name}"
+                duration = time.monotonic() - start
+                self.proof.record_tool(
+                    tool=name, args=args, result=None,
+                    exit_code=None, ok=False, duration_sec=duration,
+                )
+        except Exception as exc:  # noqa: BLE001
             duration = time.monotonic() - start
-            self.proof.record_tool(
-                tool=TOOL_BASH, args=args, result=None,
-                exit_code=res.get("exit_code"), ok=res.get("exit_code") == 0,
-                duration_sec=duration,
-            )
-        elif name == TOOL_READ:
-            res = await self.session.read_file(args.get("path", ""))
-            self.telemetry.read_file_calls += 1
-            content = res.get("content", b"").decode("utf-8", "replace") if res.get("ok") else f"error: {res}"
-            duration = time.monotonic() - start
-            path = args.get("path", "")
-            self.proof.record_file_read(path, sha256_of_file(path) if res.get("ok") else None)
-            self.proof.record_tool(
-                tool=TOOL_READ, args=args, result=None,
-                exit_code=0 if res.get("ok") else None, ok=res.get("ok", False),
-                duration_sec=duration,
-            )
-        elif name == TOOL_WRITE:
-            res = await self.session.write_file(args.get("path", ""), args.get("content", ""))
-            self.telemetry.write_file_calls += 1
-            content = f"wrote {res.get('size', 0)} bytes to {args.get('path')}" if res.get("ok") else f"error: {res}"
-            duration = time.monotonic() - start
-            path = args.get("path", "")
-            self.proof.record_file_written(path, sha256_of_file(path) if res.get("ok") else None)
-            self.proof.record_tool(
-                tool=TOOL_WRITE, args=args, result=None,
-                exit_code=0 if res.get("ok") else None, ok=res.get("ok", False),
-                duration_sec=duration,
-            )
-        elif name == TOOL_HTTP:
-            res = await self.session.http(args.get("url", ""), args.get("method", "GET"), args.get("headers"), args.get("body"))
-            self.telemetry.http_calls += 1
-            content = f"HTTP {res.get('status')}: {res.get('body','')[:500]}"
-            duration = time.monotonic() - start
-            self.proof.record_tool(
-                tool=TOOL_HTTP, args=args, result=None,
-                exit_code=res.get("status"), ok=res.get("status", 0) < 400,
-                duration_sec=duration,
-            )
-        elif name == TOOL_MCP:
-            tool_name = args.get("tool_name", "")
-            mcp_args = args.get("arguments", {})
-            res = await self.mcp.call(tool_name, mcp_args)
-            self.telemetry.http_calls += 1
-            content = json.dumps(res)[:2000] if isinstance(res, dict) else str(res)
-            duration = time.monotonic() - start
-            self.proof.record_tool(
-                tool=f"mcp:{tool_name}", args=mcp_args, result=None,
-                exit_code=0 if res.get("ok") else None, ok=res.get("ok", False),
-                duration_sec=duration,
-            )
-        else:
-            content = f"error: unknown tool {name}"
-            duration = time.monotonic() - start
+            content = f"error: {exc}"
             self.proof.record_tool(
                 tool=name, args=args, result=None,
                 exit_code=None, ok=False, duration_sec=duration,
             )
+            self.telemetry.record_failure("tool", f"{name}: {exc}")
 
         # Feed result back into the conversation for the next model turn.
         messages.append({
