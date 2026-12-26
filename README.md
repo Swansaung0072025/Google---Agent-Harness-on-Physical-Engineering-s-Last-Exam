@@ -35,7 +35,8 @@ ple_agent/            core harness package
   verification/       numerical/constraint/geometry/deliverable checks
 taskbridge.py         official PLE serve-protocol implementation (Apache 2.0)
 submission.yaml       install/serve/model config for the evaluator
-requirements.txt      Python dependencies
+requirements.txt      Python dependencies (submission build)
+requirements-dev.txt  dev-only tools: matplotlib for scripts/gen_figures.py
 ```
 
 ## Model configuration

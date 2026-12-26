@@ -37,8 +37,19 @@ before it reached the container. Those defects are fixed and covered by tests.
    uv run python -m kit check /path/to/this-repo
    uv run python eval/run.py /path/to/this-repo     # writes artifacts/
    uv run python -m kit artifacts /path/to/this-repo
-   python scripts/gen_figures.py --results runs/<run>/results.json
    ```
+
+   The figure script needs matplotlib. It is not in `requirements.txt`, so the
+   submission build never installs it. Install the dev tools first:
+
+   ```bash
+   uv pip install -r requirements-dev.txt
+   python scripts/gen_figures.py --results runs/<run>/results.json \
+       --input-price <USD per 1M input tokens> --output-price <USD per 1M output tokens>
+   ```
+
+   Without the two prices, the cost figure is a placeholder. `results.json`
+   has no price field, so you must pass them.
 
 4. **Fill the `[TBD]` fields** in `writeup/writeup.md` from that run. Do not
    estimate them: the rules void entries with invented data.
@@ -50,6 +61,7 @@ before it reached the container. Those defects are fixed and covered by tests.
 ## Quick commands
 
 ```bash
+uv pip install -r requirements-dev.txt  # adds matplotlib for the figures only
 python -m pytest tests/ -q            # unit + end-to-end loop tests
 python scripts/smoke_local.py         # full server smoke test, no model needed
 python scripts/mock_model_server.py   # fake OpenAI-compatible endpoint on :11434
