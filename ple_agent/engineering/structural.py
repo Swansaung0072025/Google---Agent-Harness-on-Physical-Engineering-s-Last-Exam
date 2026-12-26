@@ -12,8 +12,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from ple_agent.calculations.units import convert, check_dimension
-
 
 @dataclass
 class CalcResult:
@@ -50,6 +48,9 @@ def load_combination_asd(
         "D + L": dead + live,
         "D + L + W": dead + live + wind,
         "D + L + E": dead + live + seismic,
+        "D + S": dead + snow,
+        "D + 0.75L + 0.75S": dead + 0.75 * live + 0.75 * snow,
+        "D + 0.75L + 0.75R": dead + 0.75 * live + 0.75 * rain,
         "0.6D + W": 0.6 * dead + wind,
         "0.6D + E": 0.6 * dead + seismic,
     }
@@ -65,6 +66,8 @@ def load_combination_lrfd(
         "1.2D + 1.6L": 1.2 * dead + 1.6 * live,
         "1.2D + 1.6L + 0.5W": 1.2 * dead + 1.6 * live + 0.5 * wind,
         "1.2D + 1.0W + 0.5L": 1.2 * dead + 1.0 * wind + 0.5 * live,
+        "1.2D + 1.6L + 0.5S": 1.2 * dead + 1.6 * live + 0.5 * snow,
+        "1.2D + 1.6S + 0.5L": 1.2 * dead + 1.6 * snow + 0.5 * live,
         "0.9D + 1.0W": 0.9 * dead + 1.0 * wind,
         "1.2D + 1.0E + 0.5L": 1.2 * dead + 1.0 * seismic + 0.5 * live,
         "0.9D + 1.0E": 0.9 * dead + 1.0 * seismic,

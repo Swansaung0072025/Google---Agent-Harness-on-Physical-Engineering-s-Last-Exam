@@ -7,7 +7,7 @@ Never labels an unresolved critical requirement as passed.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 

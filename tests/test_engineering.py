@@ -7,7 +7,6 @@ from ple_agent.calculations.units import convert, check_dimension
 from ple_agent.engineering.structural import (
     steel_tension_yielding,
     steel_flexure,
-    steel_shear_weak_axis,
     rc_column_axial,
     deflection_check,
     wind_velocity_pressure,
@@ -16,7 +15,6 @@ from ple_agent.engineering.structural import (
 )
 from ple_agent.engineering.civil import (
     ultimate_bearing_capacity,
-    allowable_bearing_pressure,
     bearing_check,
     elastic_settlement,
     settlement_check,
@@ -25,13 +23,10 @@ from ple_agent.engineering.civil import (
 )
 from ple_agent.engineering.electrical import (
     connected_load_kva,
-    demand_load_kva,
     voltage_drop_single_phase,
     voltage_drop_three_phase,
-    voltage_drop_check,
     cable_ampacity_check,
     bolted_fault_current,
-    device_coordination_check,
 )
 from ple_agent.engineering.mechanical import (
     cooling_load_from_flow,
@@ -43,7 +38,7 @@ from ple_agent.engineering.mechanical import (
     clearance_check,
     equipment_equivalency,
 )
-from ple_agent.verification.numerical import NumericalVerifier, verify_calc_result
+from ple_agent.verification.numerical import NumericalVerifier
 from ple_agent.verification.constraints import (
     ConstraintVerifier, ConstraintStatus,
 )
@@ -190,7 +185,6 @@ def test_ampacity():
 
 
 def test_fault_current():
-    import math
     Isc = bolted_fault_current(V=480.0, Z_ohms=0.1, phases=3)
     # 480 / (0.1 * 1.732) = 2771.3
     assert abs(Isc - 2771.3) < 5.0

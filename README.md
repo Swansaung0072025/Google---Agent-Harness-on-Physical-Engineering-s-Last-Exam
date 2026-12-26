@@ -52,6 +52,20 @@ The harness reads `MODEL_BASE_URL`, `MODEL_API_KEY`, `MODEL_NAME` and the
 provider-specific aliases (`ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`) from
 the environment, so no API keys are ever committed.
 
+## Verify the harness locally
+
+Two checks run without a model, Docker or the dataset:
+
+```bash
+python -m pytest tests/ -q      # 42 tests, including an end-to-end task loop
+python scripts/smoke_local.py   # real serve.py + fake evaluator over WebSocket
+```
+
+The smoke test starts `serve.py`, connects a fake evaluator, sends a task, and
+asserts that the tool loop wrote the deliverable, sent progress logs, and
+reported token usage. `scripts/mock_model_server.py` is the fake model endpoint
+it (and `kit check --model-base-url`) can use.
+
 ## Local development
 
 ```bash

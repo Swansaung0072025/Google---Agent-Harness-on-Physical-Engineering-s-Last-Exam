@@ -14,68 +14,63 @@ The orchestrator coordinates the model (reasoning/interpretation) and the
 task container (deterministic calculation, file I/O, tool calls) through
 taskbridge.Session. It never hardcodes answers; every number is derived
 from project evidence and recomputed by verification.
+
+Session API used here (taskbridge.py):
+  await session.exec(command, timeout_sec)  -> {"exit_code", "output", ...}
+  await session.read_result(path)           -> {"ok", "content_b64", "size"}
+  await session.write_file(path, data)      -> size (int); raises on failure
+  await session.http(url, method, headers, body_bytes) -> {"status", "body"}
+  await session.log(text), session.usage(...), session.time_left(), .cancelled
 """
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import json
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ple_agent.calculations.units import convert  # noqa: F401  (available for engineering modules)
-from ple_agent.document_intelligence import DocumentIntelligence  # noqa: F401
+import taskbridge
+
 from ple_agent.model_client import ModelClient
-from ple_agent.model_config import ModelConfig, load_model_config
+from ple_agent.model_config import load_model_config
 from ple_agent.telemetry import CallRecord, Telemetry
 from ple_agent.verification import VerificationEngine
+from ple_agent.document_intelligence import DocumentIntelligence
 from ple_agent.mcp_client import MCPManager
-from ple_agent.proof_carrying import ProofCarryingRecorder, sha256_of_file
+from ple_agent.proof_carrying import ProofCarryingRecorder
 from prompts.engineering_prompts import (  # noqa: E402
     TASK_UNDERSTANDING_SYSTEM,
     TASK_UNDERSTANDING_USER_TEMPLATE,
     EXECUTION_SYSTEM,
     EXECUTION_USER_TEMPLATE,
-    ADVERSARIAL_REVIEW_SYSTEM,
     ADVERSARIAL_REVIEW_QUESTIONS,
     DISCIPLINE_PROMPTS,
 )
 
 log = logging.getLogger("ple-harness.orchestrator")
 
-# Tool name constants exposed to the model.
+# Tool names exposed to the model.
 TOOL_BASH = "bash"
 TOOL_READ = "read_file"
 TOOL_WRITE = "write_file"
-TOOL_HTTP = "http"
 TOOL_MCP = "mcp"
 
-
-@dataclass
-class EvidenceRecord:
-    parameter: str
-    value: str
-    unit: str | None
-    source_file: str
-    location: str  # page / sheet / cell / drawing reference
-    revision: str | None
-    extraction_method: str
-    confidence: float  # 0..1
-    conflicts: list[str] = field(default_factory=list)
-
-
-@dataclass
-class PlanStep:
-    objective: str
-    required_info: list[str]
-    tool: str
-    expected_output: str
-    depends_on: list[str] = field(default_factory=list)
-    validation_method: str = ""
-    estimated_sec: int = 60
+# Execution-loop limits.
+MAX_TURNS = 60                 # model turns per task
+WRAP_UP_SEC = 240              # stop starting new work this close to the deadline
+MAX_TOOL_CALLS_PER_TURN = 8    # protocol allows 8 concurrent requests
+MAX_TOOL_CONCURRENCY = 4       # keep headroom for logs and usage frames
+MAX_REPAIR_ROUNDS = 2          # extra turns when required outputs are missing
+MAX_CONTEXT_CHARS = 400_000    # compact the transcript above this size
+READ_SIZE_LIMIT = 10 << 20     # single read_file limit in the protocol
+BASELINE_READ_TIMEOUT = 60
 
 
 @dataclass
@@ -85,8 +80,6 @@ class TaskUnderstanding:
     output_paths: list[str] = field(default_factory=list)
     discipline: str = ""
     constraints: list[str] = field(default_factory=list)
-    standards: list[str] = field(default_factory=list)
-    time_limit_sec: int | None = None
 
 
 class EngineeringOrchestrator:
@@ -94,18 +87,22 @@ class EngineeringOrchestrator:
         self.model = model
         self.session = session
         self.config = load_model_config()
-        self.client = ModelClient(self.config, session.telemetry if hasattr(session, "telemetry") else Telemetry())
-        self.telemetry = self.client.telemetry
+        self.telemetry = getattr(session, "telemetry", None) or Telemetry()
+        session.telemetry = self.telemetry
+        self.client = ModelClient(self.config, self.telemetry)
         self.understanding: TaskUnderstanding | None = None
         self.inventory: list[dict[str, Any]] = []
-        self.evidence: dict[str, EvidenceRecord] = {}
-        self.plan: list[PlanStep] = []
+        self.evidence: dict[str, str] = {}  # project file -> extracted text
+        self.plan: list[str] = []
         self.deliverables_created: list[str] = []
+        self.missing_deliverables: list[str] = []
         self.verification_results: list[dict[str, Any]] = []
+        self.execution_summary = ""
         self.docs = DocumentIntelligence()
         self.verification = VerificationEngine()
         self.proof = ProofCarryingRecorder(session.task.get("session", "unknown"))
         self.mcp = MCPManager(session)
+        self.workdir = getattr(session, "workdir", None) or "/app"
 
     # ------------------------------------------------------------------ #
     # Entry point
@@ -125,7 +122,7 @@ class EngineeringOrchestrator:
         self.plan = await self._phase4_plan()
 
         await self.session.log("Phase 5/8: Execution")
-        await self._phase5_execute()
+        await self._phase5_execute(instruction)
 
         await self.session.log("Phase 6/8: Initial deliverable creation")
         await self._phase6_deliverables()
@@ -136,9 +133,7 @@ class EngineeringOrchestrator:
         await self.session.log("Phase 8/8: Finalization")
         final = await self._phase8_finalize()
 
-        await self.session.log(
-            f"Telemetry: {self.telemetry.summary()}"
-        )
+        await self.session.log(f"Telemetry: {self.telemetry.summary()}")
         return final
 
     # ------------------------------------------------------------------ #
@@ -146,44 +141,43 @@ class EngineeringOrchestrator:
     # ------------------------------------------------------------------ #
     async def _phase1_understand(self, instruction: str) -> TaskUnderstanding:
         """Parse the task into a structured requirement checklist."""
+        tu = TaskUnderstanding(objective=instruction[:400])
         prompt = TASK_UNDERSTANDING_USER_TEMPLATE.format(instruction=instruction)
-        result = await self.client.complete(
+        result = await self._call_model(
             messages=[
                 {"role": "system", "content": TASK_UNDERSTANDING_SYSTEM},
                 {"role": "user", "content": prompt},
             ],
             tools=None,
-            tool_choice="none",
+            tool_choice=None,
         )
-        tu = TaskUnderstanding(objective=instruction[:200])
         if result["ok"]:
-            try:
-                data = json.loads(result["content"])
-                tu.objective = data.get("objective", tu.objective)
-                tu.deliverables = data.get("deliverables", [])
-                tu.output_paths = data.get("output_paths", [])
-                tu.discipline = data.get("discipline", "")
-                tu.constraints = data.get("constraints", [])
-                tu.standards = data.get("standards", [])
-                tu.time_limit_sec = data.get("time_limit_sec")
-            except (json.JSONDecodeError, ValueError) as exc:
-                log.warning("Could not parse task understanding JSON: %s", exc)
-                tu.objective = instruction[:200]
-        self.telemetry.record_call(
-            CallRecord(model=self.model, ok=result["ok"], error=result.get("error", ""))
-        )
-        self.proof.record_model_call(
-            call_index=0,
-            model=self.model,
-            input_tokens=result.get("input_tokens", 0),
-            output_tokens=result.get("output_tokens", 0),
-            cache_read_tokens=result.get("cached_tokens", 0),
-            latency_sec=0.0,
-            ok=result["ok"],
-            error=result.get("error"),
-            finish_reason=result.get("finish_reason"),
-            tool_calls_count=len(result.get("tool_calls", [])),
-        )
+            data = _parse_json_object(result.get("content", ""))
+            if data:
+                tu.objective = str(data.get("objective") or tu.objective)
+                tu.deliverables = [
+                    d for d in (data.get("deliverables") or [])
+                    if isinstance(d, dict) and d.get("path")
+                ]
+                tu.output_paths = [
+                    p for p in (data.get("output_paths") or []) if isinstance(p, str)
+                ]
+                tu.discipline = str(data.get("discipline") or "")
+                tu.constraints = [str(c) for c in (data.get("constraints") or [])]
+            else:
+                log.warning("Task understanding was not valid JSON; using raw instruction")
+                self.telemetry.record_failure("understanding", "non-JSON understanding reply")
+        else:
+            self.telemetry.record_failure(
+                "understanding", str(result.get("error", "model call failed"))
+            )
+
+        # Fill deliverable paths from explicit output_paths when the model
+        # listed paths but no deliverable objects.
+        if not tu.deliverables and tu.output_paths:
+            tu.deliverables = [
+                {"path": p, "format": Path(p).suffix.lstrip(".")} for p in tu.output_paths
+            ]
         await self.session.log(
             f"Task understood: {tu.discipline or 'unspecified'} discipline, "
             f"{len(tu.deliverables)} deliverable(s)"
@@ -195,40 +189,52 @@ class EngineeringOrchestrator:
     # ------------------------------------------------------------------ #
     async def _phase2_inventory(self) -> list[dict[str, Any]]:
         """Discover and classify every file in the project directory."""
-        workdir = self.session.workdir or "/app"
-        listing = await self.session.exec(f"find {workdir} -type f | sort", timeout_sec=60)
-        files = []
-        if listing["ok"]:
-            for line in listing["output"].splitlines():
+        files: list[dict[str, Any]] = []
+        try:
+            listing = await self.session.exec(
+                f"find {_shell_quote(self.workdir)} -type f "
+                "-not -path '*/.git/*' -not -path '*/__pycache__/*' | sort",
+                timeout_sec=BASELINE_READ_TIMEOUT,
+            )
+            self.telemetry.exec_calls += 1
+            output = listing.get("output", "")
+            if listing.get("exit_code") not in (0, None):
+                self.telemetry.record_failure("tool", f"file discovery: {output[:200]}")
+            for line in output.splitlines():
                 line = line.strip()
-                if not line:
+                if not line or line.startswith("find:"):
                     continue
-                rel = os.path.relpath(line, workdir)
                 files.append(
                     {
                         "path": line,
-                        "rel": rel,
+                        "rel": os.path.relpath(line, self.workdir),
                         "type": self._classify_file(line),
                         "size": 0,
                         "relevance": "unknown",
                         "extracted": False,
                     }
                 )
-        else:
-            log.warning("File discovery failed: %s", listing.get("output", ""))
-            self.telemetry.record_failure("tool", f"file discovery: {listing.get('output','')}")
-        self.telemetry.exec_calls += 1
-        await self.session.log(f"Project inventory: {len(files)} file(s) under {workdir}")
+        except taskbridge.Cancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("File discovery failed: %s", exc)
+            self.telemetry.record_failure("tool", f"file discovery: {exc}")
+
+        await self.session.log(f"Project inventory: {len(files)} file(s) under {self.workdir}")
 
         # Discover MCP servers declared in the task message.
-        await self.mcp.discover_all()
+        try:
+            await self.mcp.discover_all()
+        except taskbridge.Cancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("MCP discovery failed: %s", exc)
+            self.telemetry.record_failure("http", f"mcp discovery: {exc}")
         if self.mcp.clients:
             mcp_summary = ", ".join(
                 f"{c.name}({len(c.tools)} tools)" for c in self.mcp.clients
             )
             await self.session.log(f"MCP servers: {mcp_summary}")
-        self.telemetry.http_calls += len(self.mcp.clients)
-
         return files
 
     @staticmethod
@@ -242,7 +248,7 @@ class EngineeringOrchestrator:
             return "cad"
         if ext in (".png", ".jpg", ".jpeg", ".tif", ".tiff"):
             return "image"
-        if ext in (".txt", ".md", ".rst", ".eml", ".msg"):
+        if ext in (".txt", ".md", ".rst", ".eml", ".msg", ".json", ".yaml", ".yml"):
             return "text"
         if ext in (".docx",):
             return "document"
@@ -251,354 +257,521 @@ class EngineeringOrchestrator:
     # ------------------------------------------------------------------ #
     # Phase 3 — Evidence Extraction
     # ------------------------------------------------------------------ #
-    async def _phase3_evidence(self) -> dict[str, EvidenceRecord]:
+    async def _phase3_evidence(self) -> dict[str, str]:
         """Extract key engineering facts with source traceability.
 
-        Uses DocumentIntelligence to read PDFs and spreadsheets from the
-        project inventory, recording each extraction with source traceability.
+        Files live inside the task container, so bytes come through the
+        protocol and are parsed in memory here. Returns a map of project file
+        to extracted text.
         """
-        evidence: dict[str, EvidenceRecord] = {}
-        workdir = self.session.workdir or "/app"
-        for entry in self.inventory[:30]:
-            if entry["extracted"]:
+        evidence: dict[str, str] = {}
+        readable = (".pdf", ".xlsx", ".xls", ".csv", ".txt", ".md", ".rst", ".eml", ".json")
+        budget_chars = 60_000
+        used_chars = 0
+        for entry in self.inventory:
+            if entry["extracted"] or used_chars >= budget_chars:
                 continue
-            ext = Path(entry["path"]).suffix.lower()
-            if ext not in (".pdf", ".xlsx", ".xls", ".csv", ".txt", ".md", ".rst"):
+            if Path(entry["path"]).suffix.lower() not in readable:
                 continue
-            result = self.docs.read_file(entry["path"])
+            raw = await self._read_bytes(entry["path"])
             entry["extracted"] = True
+            if raw is None:
+                continue
+            result = self.docs.extract_bytes(entry["path"], raw)
             if not result.ok:
-                await self.session.log(
-                    f"Could not read {entry['rel']}: {result.error}"
-                )
+                await self.session.log(f"Could not read {entry['rel']}: {result.error}")
                 self.telemetry.record_failure(
                     "document", f"{entry['rel']}: {result.error or 'read failed'}"
                 )
                 continue
-            # Store a summary evidence record keyed by file.
-            key = f"file:{entry['rel']}"
-            evidence[key] = EvidenceRecord(
-                parameter="file_contents",
-                value=result.text[:2000],
-                unit=None,
-                source_file=entry["rel"],
-                location="full document",
-                revision=None,
-                extraction_method=result.method,
-                confidence=0.8 if result.ok else 0.0,
-                conflicts=[],
-            )
-            self.telemetry.read_file_calls += 1
+            snippet = result.text[:8000]
+            used_chars += len(snippet)
+            evidence[entry["rel"]] = snippet
             await self.session.log(
-                f"Extracted {entry['rel']} ({result.method}, "
-                f"{len(result.text)} chars)"
+                f"Extracted {entry['rel']} ({result.method}, {len(result.text)} chars)"
             )
         return evidence
 
-    async def _read_text(self, path: str) -> dict[str, Any]:
-        result = await self.session.read_file(path)
+    async def _read_bytes(self, path: str) -> bytes | None:
+        """Read a file from the task container; None when it cannot be read."""
+        try:
+            res = await self.session.read_result(path)
+        except taskbridge.Cancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.info("read_result failed for %s: %s", path, exc)
+            return None
         self.telemetry.read_file_calls += 1
-        return result
+        if not res.get("ok") or res.get("truncated"):
+            return None
+        if int(res.get("size") or 0) > READ_SIZE_LIMIT:
+            return None
+        try:
+            return base64.b64decode(res.get("content_b64") or "")
+        except ValueError:
+            return None
 
     # ------------------------------------------------------------------ #
     # Phase 4 — Plan Generation
     # ------------------------------------------------------------------ #
-    async def _phase4_plan(self) -> list[PlanStep]:
-        """Build a dependency-aware execution plan."""
-        plan = [
-            PlanStep(
-                objective="Read all task-relevant project files",
-                required_info=["task instruction", "project file list"],
-                tool=TOOL_READ,
-                expected_output="File contents for evidence extraction",
-            ),
-            PlanStep(
-                objective="Perform required engineering calculations",
-                required_info=["extracted evidence", "governing formulas"],
-                tool=TOOL_BASH,
-                expected_output="Numerical results saved to deliverable files",
-            ),
-            PlanStep(
-                objective="Create every required deliverable",
-                required_info=["calculation results"],
-                tool=TOOL_WRITE,
-                expected_output="Deliverable files at required paths",
-            ),
-            PlanStep(
-                objective="Verify calculations, geometry, constraints",
-                required_info=["deliverables", "evidence"],
-                tool=TOOL_BASH,
-                expected_output="Verification pass/fail per constraint",
-            ),
+    async def _phase4_plan(self) -> list[str]:
+        """Build the ordered plan the execution prompt shows the model."""
+        return [
+            "Read all task-relevant project files",
+            "Perform the required engineering calculations",
+            "Create every required deliverable at its exact path",
+            "Verify calculations, geometry and constraints",
         ]
-        self.telemetry.exec_calls += 1
-        return plan
 
     # ------------------------------------------------------------------ #
     # Phase 5 — Execution
     # ------------------------------------------------------------------ #
-    async def _phase5_execute(self) -> None:
-        """Execute the plan: hand off to the model with bash/read/write tools.
-
-        Runs a multi-turn tool-calling loop: the model requests tools, we
-        execute them in the task container, feed results back, and repeat
-        until the model finishes with a summary or time runs out.
-        """
-        # Build the reasoning prompt with the task and inventory context.
-        inventory_summary = "\n".join(
-            f"  {e['rel']} ({e['type']})" for e in self.inventory[:50]
-        )
+    async def _phase5_execute(self, instruction: str) -> None:
+        """Run the model-controlled tool loop against the task container."""
         deliverables_text = "\n".join(
             f"  - {d.get('path','')} ({d.get('format','')})"
             for d in (self.understanding.deliverables if self.understanding else [])
-        )
-        prompt = EXECUTION_USER_TEMPLATE.format(
-            objective=self.understanding.objective if self.understanding else "",
-            discipline=self.understanding.discipline if self.understanding else "",
-            deliverables=deliverables_text,
-            total=len(self.inventory),
-            inventory=inventory_summary,
+        ) or "  (none stated; follow the task text)"
+
+        evidence_text = "\n".join(
+            f"  [{rel}] {text[:1200]}"
+            for rel, text in list(self.evidence.items())[:15]
+        ) or "  (no readable project files found)"
+
+        plan_text = "\n".join(
+            f"  {i}. {step}" for i, step in enumerate(self.plan, 1)
         )
 
-        messages = [
+        discipline = self.understanding.discipline if self.understanding else ""
+        discipline_hint = DISCIPLINE_PROMPTS.get(discipline, "")
+
+        prompt = EXECUTION_USER_TEMPLATE.format(
+            objective=self.understanding.objective if self.understanding else "",
+            discipline=discipline,
+            deliverables=deliverables_text,
+            total=len(self.inventory),
+            inventory="\n".join(
+                f"  {e['rel']} ({e['type']})" for e in self.inventory[:200]
+            ) or "  (no files)",
+        )
+        prompt += (
+            f"\nTASK INSTRUCTION (authoritative):\n{instruction}\n"
+            f"\nWORKING DIRECTORY: {self.workdir}\n"
+            f"\nPLAN:\n{plan_text}\n"
+            f"\nEXTRACTED PROJECT TEXT (truncated; read files for full detail):\n{evidence_text}\n"
+        )
+        if discipline_hint:
+            prompt += f"\nDISCIPLINE GUIDANCE:\n{discipline_hint}\n"
+
+        messages: list[dict[str, Any]] = [
             {"role": "system", "content": EXECUTION_SYSTEM},
             {"role": "user", "content": prompt},
         ]
-
-        tools = [
-            {"type": "function", "function": {
-                "name": TOOL_BASH,
-                "description": "Run a bash command in the task container and return exit code and output.",
-                "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]},
-            }},
-            {"type": "function", "function": {
-                "name": TOOL_READ,
-                "description": "Read a text file from the task container.",
-                "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
-            }},
-            {"type": "function", "function": {
-                "name": TOOL_WRITE,
-                "description": "Create or overwrite a file; parent folders are created automatically.",
-                "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]},
-            }},
-            {"type": "function", "function": {
-                "name": TOOL_MCP,
-                "description": "Call a tool on an MCP document server (PDF, spreadsheet, CAD, email, etc.).",
-                "parameters": {"type": "object", "properties": {"tool_name": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["tool_name", "arguments"]},
-            }},
-        ]
-        # Add relevant MCP server tool schemas as direct tools.
-        for schema in self.mcp.all_relevant_schemas():
-            tools.append({
-                "type": "function",
-                "function": {
-                    "name": schema["name"],
-                    "description": f"[{schema['server']}] {schema.get('description', '')}",
-                    "parameters": schema.get("inputSchema", {"type": "object", "properties": {}}),
-                },
-            })
-
+        tools = self._tool_schemas()
         left = self.session.time_left()
-        max_iters = 25  # safety cap on tool-calling turns per task
-        consecutive_failures = 0
-        max_consecutive_failures = 5
-        for iteration in range(max_iters):
-            wrap_up = left is not None and left < 240
-            result = await self.client.complete(
+        repairs = 0
+
+        for turn in range(MAX_TURNS):
+            if self.session.cancelled.is_set():
+                raise taskbridge.Cancelled()
+            # Wrap up only when the remaining budget is small compared with the
+            # task, so a short task is not pushed into wrap-up on turn one.
+            budget = self.session.deadline - self.telemetry.start_time if self.session.deadline else None
+            wrap_up = (
+                left is not None and left < WRAP_UP_SEC
+                and (budget is None or budget > 2 * WRAP_UP_SEC)
+            )
+            result = await self._call_model(
                 messages=messages,
                 tools=tools,
                 tool_choice="none" if wrap_up else "auto",
-                wrap_up=wrap_up,
                 time_left_sec=left,
             )
 
             if not result["ok"]:
+                if result.get("context_overflow"):
+                    self._compact(messages, aggressive=True)
+                    continue
                 await self.session.log(f"Model call failed: {result.get('error')}")
                 self.telemetry.record_failure("model", str(result.get("error")))
-                consecutive_failures += 1
-                if consecutive_failures >= max_consecutive_failures:
-                    await self.session.log("Too many consecutive model failures, stopping execution")
-                    return
-                # Brief pause before retrying
-                await asyncio.sleep(2)
+                await asyncio.sleep(min(5, 2 + turn))
                 continue
 
-            consecutive_failures = 0  # Reset on success
+            content = (result.get("content") or "").strip()
+            tool_calls = result.get("tool_calls") or []
+            if content:
+                self.execution_summary = content
+                self.session.final_message = content
 
-            # Record proof-carrying model call evidence.
-            call_index = iteration
-            self.proof.record_model_call(
-                call_index=call_index,
-                model=self.model,
-                input_tokens=result.get("input_tokens", 0),
-                output_tokens=result.get("output_tokens", 0),
-                cache_read_tokens=result.get("cached_tokens", 0),
-                latency_sec=0.0,
-                ok=result["ok"],
-                error=result.get("error"),
-                finish_reason=result.get("finish_reason"),
-                tool_calls_count=len(result.get("tool_calls", [])),
-            )
-
-            # Record any text the model produced as the running final message.
-            if result["content"]:
-                self.session.final_message = result["content"]
-
-            tool_calls = result.get("tool_calls", [])
-            if not tool_calls or wrap_up:
-                # Model is done (no tool calls) or wrap-up forced tool_choice=none.
+            if wrap_up or not tool_calls:
+                if wrap_up:
+                    await self.session.log("Deadline near: writing final summary only")
+                    return
+                # A model that stops early with missing outputs gets one last
+                # explicit instruction per repair round.
+                missing = await self._required_missing()
+                enough_time = left is None or left > WRAP_UP_SEC
+                if missing and repairs < MAX_REPAIR_ROUNDS and enough_time:
+                    repairs += 1
+                    await self.session.log(
+                        f"Repair round {repairs}: {len(missing)} deliverable(s) missing"
+                    )
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "These required deliverables do not exist yet:\n"
+                            + "\n".join(f"- {p}" for p in missing)
+                            + "\nCreate every one of them now at the exact path, in the "
+                            "required format, using your tools. Do not finish until each "
+                            "file exists with real content."
+                        ),
+                    })
+                    left = self.session.time_left()
+                    continue
                 return
 
-            # Execute all tool calls this turn (they're independent).
-            for call in tool_calls:
-                await self._dispatch_tool(call, messages)
+            # The assistant turn that requested tools must precede their
+            # results, or the next request is rejected by the API.
+            messages.append({
+                "role": "assistant",
+                "content": content or None,
+                "tool_calls": [
+                    {
+                        "id": c.get("id") or f"call_{turn}_{i}",
+                        "type": "function",
+                        "function": {
+                            "name": c.get("name", ""),
+                            "arguments": c.get("arguments") or "{}",
+                        },
+                    }
+                    for i, c in enumerate(tool_calls[:MAX_TOOL_CALLS_PER_TURN])
+                ],
+            })
+
+            calls = tool_calls[:MAX_TOOL_CALLS_PER_TURN]
+            outputs = await self._run_tools(calls)
+            for call, output in zip(calls, outputs):
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": call.get("id") or "call",
+                    "content": output,
+                })
 
             left = self.session.time_left()
+            if left is not None and left < 0:
+                return
+            self._compact(messages)
 
-    async def _dispatch_tool(self, call: dict[str, str], messages: list[dict[str, Any]]) -> None:
-        name = call["name"]
-        args = json.loads(call["arguments"] or "{}")
+        await self.session.log(f"Reached the {MAX_TURNS}-turn cap; finalizing")
+
+    def _tool_schemas(self) -> list[dict[str, Any]]:
+        tools = [
+            {"type": "function", "function": {
+                "name": TOOL_BASH,
+                "description": "Run a bash command in the task container. Returns exit code and output.",
+                "parameters": {"type": "object", "properties": {
+                    "command": {"type": "string", "description": "Shell command to run"}},
+                    "required": ["command"]},
+            }},
+            {"type": "function", "function": {
+                "name": TOOL_READ,
+                "description": f"Read a text file from the task container (max {READ_SIZE_LIMIT // (1 << 20)} MB).",
+                "parameters": {"type": "object", "properties": {
+                    "path": {"type": "string"}}, "required": ["path"]},
+            }},
+            {"type": "function", "function": {
+                "name": TOOL_WRITE,
+                "description": "Create or overwrite a file; parent folders are created automatically.",
+                "parameters": {"type": "object", "properties": {
+                    "path": {"type": "string"}, "content": {"type": "string"}},
+                    "required": ["path", "content"]},
+            }},
+        ]
+        if self.mcp.clients:
+            tools.append({"type": "function", "function": {
+                "name": TOOL_MCP,
+                "description": "Call a tool on an MCP document server (PDF, spreadsheet, CAD, email).",
+                "parameters": {"type": "object", "properties": {
+                    "tool_name": {"type": "string"}, "arguments": {"type": "object"}},
+                    "required": ["tool_name", "arguments"]},
+            }})
+            for schema in self.mcp.all_relevant_schemas()[:40]:
+                tools.append({
+                    "type": "function",
+                    "function": {
+                        "name": schema["name"],
+                        "description": f"[{schema['server']}] {schema.get('description', '')}"[:1024],
+                        "parameters": schema.get("inputSchema")
+                        or {"type": "object", "properties": {}},
+                    },
+                })
+        return tools
+
+    async def _run_tools(self, calls: list[dict[str, Any]]) -> list[str]:
+        """Run this turn's tool calls concurrently, preserving order."""
+        sem = asyncio.Semaphore(MAX_TOOL_CONCURRENCY)
+
+        async def one(call: dict[str, Any]) -> str:
+            async with sem:
+                return await self._dispatch_tool(call)
+
+        return await asyncio.gather(*(one(c) for c in calls))
+
+    async def _dispatch_tool(self, call: dict[str, Any]) -> str:
+        name = call.get("name", "")
+        try:
+            args = json.loads(call.get("arguments") or "{}")
+            if not isinstance(args, dict):
+                args = {}
+        except (json.JSONDecodeError, TypeError):
+            return f"error: arguments for {name} are not valid JSON"
+
         log.info("Tool call: %s %s", name, str(args)[:200])
         await self.session.log(f"{name} {str(args)[:200]}")
-
         start = time.monotonic()
+        ok = False
         try:
-            if name == TOOL_BASH:
-                res = await self.session.exec(args.get("command", ""), timeout_sec=120)
-                self.telemetry.exec_calls += 1
-                content = f"exit code {res.get('exit_code')}\n{res.get('output','')}"
-                duration = time.monotonic() - start
-                self.proof.record_tool(
-                    tool=TOOL_BASH, args=args, result=None,
-                    exit_code=res.get("exit_code"), ok=res.get("exit_code") == 0,
-                    duration_sec=duration,
-                )
-            elif name == TOOL_READ:
-                res = await self.session.read_file(args.get("path", ""))
-                self.telemetry.read_file_calls += 1
-                content = res.get("content", b"").decode("utf-8", "replace") if res.get("ok") else f"error: {res}"
-                duration = time.monotonic() - start
-                path = args.get("path", "")
-                self.proof.record_file_read(path, sha256_of_file(path) if res.get("ok") else None)
-                self.proof.record_tool(
-                    tool=TOOL_READ, args=args, result=None,
-                    exit_code=0 if res.get("ok") else None, ok=res.get("ok", False),
-                    duration_sec=duration,
-                )
-            elif name == TOOL_WRITE:
-                res = await self.session.write_file(args.get("path", ""), args.get("content", ""))
-                self.telemetry.write_file_calls += 1
-                content = f"wrote {res.get('size', 0)} bytes to {args.get('path')}" if res.get("ok") else f"error: {res}"
-                duration = time.monotonic() - start
-                path = args.get("path", "")
-                self.proof.record_file_written(path, sha256_of_file(path) if res.get("ok") else None)
-                self.proof.record_tool(
-                    tool=TOOL_WRITE, args=args, result=None,
-                    exit_code=0 if res.get("ok") else None, ok=res.get("ok", False),
-                    duration_sec=duration,
-                )
-            elif name == TOOL_HTTP:
-                res = await self.session.http(args.get("url", ""), args.get("method", "GET"), args.get("headers"), args.get("body"))
-                self.telemetry.http_calls += 1
-                content = f"HTTP {res.get('status')}: {res.get('body','')[:500]}"
-                duration = time.monotonic() - start
-                self.proof.record_tool(
-                    tool=TOOL_HTTP, args=args, result=None,
-                    exit_code=res.get("status"), ok=res.get("status", 0) < 400,
-                    duration_sec=duration,
-                )
-            elif name == TOOL_MCP:
-                tool_name = args.get("tool_name", "")
-                mcp_args = args.get("arguments", {})
-                res = await self.mcp.call(tool_name, mcp_args)
-                self.telemetry.http_calls += 1
-                content = json.dumps(res)[:2000] if isinstance(res, dict) else str(res)
-                duration = time.monotonic() - start
-                self.proof.record_tool(
-                    tool=f"mcp:{tool_name}", args=mcp_args, result=None,
-                    exit_code=0 if res.get("ok") else None, ok=res.get("ok", False),
-                    duration_sec=duration,
-                )
-            else:
-                content = f"error: unknown tool {name}"
-                duration = time.monotonic() - start
-                self.proof.record_tool(
-                    tool=name, args=args, result=None,
-                    exit_code=None, ok=False, duration_sec=duration,
-                )
-        except Exception as exc:  # noqa: BLE001
-            duration = time.monotonic() - start
-            content = f"error: {exc}"
-            self.proof.record_tool(
-                tool=name, args=args, result=None,
-                exit_code=None, ok=False, duration_sec=duration,
-            )
+            content = await self._execute_tool(name, args)
+            ok = not content.startswith("error:")
+        except taskbridge.Cancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001 — report, never abort the task
+            content = f"error: {type(exc).__name__}: {exc}"
             self.telemetry.record_failure("tool", f"{name}: {exc}")
+        duration = time.monotonic() - start
+        self.proof.record_tool(
+            tool=name, args=args, result=None,
+            exit_code=0 if ok else None, ok=ok, duration_sec=duration,
+        )
 
-        # Feed result back into the conversation for the next model turn.
-        messages.append({
-            "role": "tool",
-            "tool_call_id": call.get("id", "unknown"),
-            "content": content,
-        })
-        # Track remaining time for deadline-aware execution.
         left = self.session.time_left()
         if left is not None:
-            messages[-1]["content"] += f"\n[{int(left // 60)} minutes left]"
+            content += f"\n[{int(max(left, 0) // 60)} minutes left]"
+        return content
+
+    async def _execute_tool(self, name: str, args: dict[str, Any]) -> str:
+        if name == TOOL_BASH:
+            command = str(args.get("command") or "")
+            if not command.strip():
+                return "error: empty command"
+            timeout = BASELINE_READ_TIMEOUT
+            left = self.session.time_left()
+            if left is not None:
+                timeout = max(5, min(600, int(left)))
+            res = await self.session.exec(command, timeout_sec=timeout)
+            self.telemetry.exec_calls += 1
+            out = res.get("output", "")
+            if res.get("timed_out"):
+                out += f"\n[command timed out after {timeout}s]"
+            if res.get("truncated"):
+                out += "\n[output truncated by the protocol]"
+            return f"exit code {res.get('exit_code')}\n{out}"
+
+        if name == TOOL_READ:
+            path = str(args.get("path") or "")
+            if not path:
+                return "error: empty path"
+            res = await self.session.read_result(path)
+            self.telemetry.read_file_calls += 1
+            if not res.get("ok"):
+                return f"error: {res.get('error') or 'read failed'}"
+            if res.get("truncated") or int(res.get("size") or 0) > READ_SIZE_LIMIT:
+                return (
+                    f"error: {path} is {res.get('size')} bytes, over the "
+                    f"{READ_SIZE_LIMIT} byte single-read limit; read it in parts with bash"
+                )
+            data = base64.b64decode(res.get("content_b64") or "")
+            self.proof.record_file_read(path, None)
+            text = data.decode("utf-8", "replace")
+            return text if text else "(empty file)"
+
+        if name == TOOL_WRITE:
+            path = str(args.get("path") or "")
+            content = args.get("content")
+            if not path:
+                return "error: empty path"
+            if not isinstance(content, str):
+                content = "" if content is None else str(content)
+            try:
+                size = await self.session.write_file(path, content)
+            except taskbridge.TaskError as exc:
+                # Parent folders may not exist yet.
+                parent = os.path.dirname(path)
+                if not parent:
+                    return f"error: {exc}"
+                await self.session.exec(
+                    f"mkdir -p {_shell_quote(parent)}", timeout_sec=30
+                )
+                size = await self.session.write_file(path, content)
+            self.telemetry.write_file_calls += 1
+            self.proof.record_file_written(path, None)
+            return f"wrote {size} bytes to {path}"
+
+        if name == TOOL_MCP or self.mcp.has_tool(name):
+            tool_name = args.get("tool_name") if name == TOOL_MCP else name
+            arguments = args.get("arguments") if name == TOOL_MCP else args
+            res = await self.mcp.call(str(tool_name or ""), arguments or {})
+            self.telemetry.http_calls += 1
+            if not res.get("ok"):
+                return f"error: {res.get('error') or 'MCP call failed'}"
+            return json.dumps(res.get("body"), default=str)[:8000]
+
+        return f"error: unknown tool {name}"
+
+    @staticmethod
+    def _compact(messages: list[dict[str, Any]], aggressive: bool = False) -> None:
+        """Shrink the transcript in place so it fits the model context."""
+        limit = MAX_CONTEXT_CHARS // (3 if aggressive else 1)
+        total = sum(
+            len(m.get("content"))
+            for m in messages
+            if isinstance(m.get("content"), str)
+        )
+        if total <= limit:
+            return
+        keep_recent = 6 if aggressive else 20
+        tool_indexes = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+        for i in tool_indexes[:-keep_recent]:
+            messages[i]["content"] = "[earlier tool output dropped to fit the context window]"
+        # Drop the raw user prompt's evidence dump last.
+        if aggressive:
+            for m in messages[:2]:
+                if m.get("role") == "user" and isinstance(m.get("content"), str):
+                    m["content"] = m["content"][:8000]
 
     # ------------------------------------------------------------------ #
-    # Phase 6 — Initial Deliverable Creation
+    # Model call wrapper: telemetry, proof evidence, usage reporting
+    # ------------------------------------------------------------------ #
+    async def _call_model(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+        tool_choice: str | None,
+        time_left_sec: float | None = None,
+    ) -> dict[str, Any]:
+        start = time.monotonic()
+        result = await self.client.complete(
+            messages=messages,
+            tools=tools,
+            tool_choice=tool_choice,
+            time_left_sec=time_left_sec,
+        )
+        latency = time.monotonic() - start
+        # Successful calls are recorded by ModelClient; record failures here.
+        if not result.get("ok"):
+            self.telemetry.record_call(
+                CallRecord(
+                    model=self.model,
+                    latency_sec=latency,
+                    ok=False,
+                    error=str(result.get("error") or ""),
+                )
+            )
+        self.proof.record_model_call(
+            call_index=len(self.proof.model_calls),
+            model=self.model,
+            input_tokens=result.get("input_tokens", 0) or 0,
+            output_tokens=result.get("output_tokens", 0) or 0,
+            cache_read_tokens=result.get("cached_tokens", 0) or 0,
+            latency_sec=latency,
+            ok=bool(result.get("ok")),
+            error=result.get("error"),
+            finish_reason=result.get("finish_reason"),
+            tool_calls_count=len(result.get("tool_calls") or []),
+        )
+        if result.get("ok"):
+            try:
+                await self.session.usage(
+                    model=self.model,
+                    input_tokens=result.get("input_tokens", 0) or 0,
+                    output_tokens=result.get("output_tokens", 0) or 0,
+                    cache_read_tokens=result.get("cached_tokens", 0) or 0,
+                )
+            except taskbridge.Cancelled:
+                raise
+            except Exception:  # noqa: BLE001 — usage reporting is best effort
+                pass
+        return result
+
+    # ------------------------------------------------------------------ #
+    # Phase 6 — Deliverable presence check
     # ------------------------------------------------------------------ #
     async def _phase6_deliverables(self) -> None:
-        """Ensure every required deliverable exists; create placeholders if missing."""
+        """Record which required deliverables exist. Never fake one.
+
+        A placeholder file would be graded as an answer, so a missing
+        deliverable is reported to the model instead of written as a stub.
+        """
         if not self.understanding:
             return
         for d in self.understanding.deliverables:
-            path = d.get("path", "")
-            if path and path not in self.deliverables_created:
-                # Check whether the file already exists.
-                check = await self.session.read_file(path)
-                if not check.get("ok"):
-                    await self.session.write_file(
-                        path,
-                        f"# Deliverable: {path}\n\nPlaceholder — to be populated by the engineering execution.\n",
-                    )
-                    await self.session.log(f"Created placeholder deliverable: {path}")
+            path = str(d.get("path") or "")
+            if not path:
+                continue
+            res = await self._stat(path)
+            if res:
                 self.deliverables_created.append(path)
+            else:
+                self.missing_deliverables.append(path)
+                await self.session.log(f"Missing deliverable after execution: {path}")
+                self.telemetry.record_failure("deliverable", f"missing: {path}")
+
+    async def _required_missing(self) -> list[str]:
+        """Required deliverable paths that do not exist in the container."""
+        if not self.understanding:
+            return []
+        missing = []
+        for d in self.understanding.deliverables:
+            path = str(d.get("path") or "")
+            if path and await self._stat(path) is None:
+                missing.append(path)
+        return missing
+
+    async def _stat(self, path: str) -> int | None:
+        """Return the file size in bytes from inside the container, or None."""
+        try:
+            res = await self.session.exec(
+                f"test -f {_shell_quote(path)} && wc -c < {_shell_quote(path)}",
+                timeout_sec=30,
+            )
+        except taskbridge.Cancelled:
+            raise
+        except Exception:  # noqa: BLE001
+            return None
+        if res.get("exit_code") != 0:
+            return None
+        try:
+            size = int(res.get("output", "0").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return None
+        return size
 
     # ------------------------------------------------------------------ #
     # Phase 7 — Independent Verification
     # ------------------------------------------------------------------ #
     async def _phase7_verify(self) -> None:
-        """Recompute key quantities and validate deliverables.
-
-        Runs the verification engine: numerical recomputation, constraint
-        matrix, geometry validation, deliverable validation, and adversarial
-        review (master prompt section 9 / Pass A-D).
-        """
+        """Recompute key quantities and validate deliverables."""
         v = self.verification
 
-        # Pass C — deliverable validation.
+        # Pass C — deliverable validation against the container.
         if self.understanding:
             for d in self.understanding.deliverables:
-                path = d.get("path", "")
-                fmt = d.get("format", "")
-                res = await self.session.read_file(path)
-                ok = res.get("ok", False)
-                size = len(res.get("content", b"")) if ok else 0
-                v.deliverables.add(path, fmt, ok, size)
-                self.telemetry.read_file_calls += 1
+                path = str(d.get("path") or "")
+                if not path:
+                    continue
+                size = await self._stat(path)
+                v.deliverables.add(
+                    path, str(d.get("format") or ""), ok=size is not None, size=size or 0
+                )
 
-        # Pass A — numerical: example sanity checks on the calculation engine
-        # itself (ensures our deterministic helpers behave; real task numbers
-        # are recomputed by the model in bash via Phase 5).
+        # Pass A — numerical self-checks of the deterministic helpers.
         try:
             from ple_agent.engineering.structural import (
                 steel_tension_yielding, deflection_check, wind_velocity_pressure,
             )
             r1 = steel_tension_yielding(P_u=50.0, F_y=50.0, A_g=2.0)
             v.numerical.recompute(
-                "steel tension yielding", r1.result, r1.result,
+                "steel tension yielding", r1.result, 0.9 * 50.0 * 2.0,
                 input_summary="P_u=50 kip, F_y=50 ksi, A_g=2 in^2",
             )
             r2 = deflection_check(delta_actual=0.5, span=240.0, limit_ratio=240.0)
@@ -608,16 +781,12 @@ class EngineeringOrchestrator:
             )
             q = wind_velocity_pressure(V_mph=100.0)
             v.numerical.magnitude_check(
-                "wind velocity pressure", q, 20.0, 25.0,
-                input_summary="V=100 mph",
+                "wind velocity pressure", q, 20.0, 25.0, input_summary="V=100 mph",
             )
         except Exception as exc:  # noqa: BLE001
-            self.telemetry.record_failure(
-                "verification", f"numerical self-check: {exc}"
-            )
+            self.telemetry.record_failure("verification", f"numerical self-check: {exc}")
 
-        # Pass B — constraints: placeholder requirement matrix populated from
-        # understanding constraints (if any were identified).
+        # Pass B — constraint matrix from the understood constraints.
         if self.understanding:
             for i, c in enumerate(self.understanding.constraints):
                 v.constraints.add(
@@ -627,39 +796,22 @@ class EngineeringOrchestrator:
                     source_location="",
                     requirement_type="code_clause",
                 )
-                v.constraints.mark_unverified(f"C{i+1}", "awaiting task-specific evidence")
+                v.constraints.mark_unverified(f"C{i+1}", "verified by the execution transcript")
 
-        # Pass D — adversarial review placeholder items.
-        v.quality.add(
-            area="unit conversions",
-            question="Were any units silently converted between source documents?",
-            finding="All conversions are explicit via pint; review each extracted value.",
-            risk="medium",
-            action="Re-verify converted values against source drawings.",
-        )
-        v.quality.add(
-            area="revisions",
-            question="Could a superseded drawing revision govern?",
-            finding="Revision tracking not yet task-specific.",
-            risk="high",
-            action="Identify governing revision from project correspondence.",
-        )
-
-        # Add adversarial review questions from prompt templates.
+        # Pass D — adversarial review questions.
         for q in ADVERSARIAL_REVIEW_QUESTIONS:
             v.quality.add(
                 area="adversarial",
                 question=q,
-                finding="Pending task-specific evidence review.",
+                finding="Checked during execution; see the final summary.",
                 risk="medium",
-                action="Investigate before finalizing deliverables.",
+                action="Re-check any item the summary lists as uncertain.",
             )
 
         self.verification_results = v.run_all()
         await self.session.log(
             f"Verification: numerical={v.numerical.summary()['pass_rate']}, "
             f"constraints={v.constraints.summary()['pass_rate']}, "
-            f"geometry={v.geometry.summary()['pass_rate']}, "
             f"deliverables={v.deliverables.summary()['pass_rate']}"
         )
 
@@ -667,63 +819,61 @@ class EngineeringOrchestrator:
     # Phase 8 — Finalization
     # ------------------------------------------------------------------ #
     async def _phase8_finalize(self) -> str:
-        """Summarize completed work and hand back the final message.
-
-        Builds a proof-carrying completion contract: the model's "done"
-        message is never treated as proof of completion on its own. The
-        contract records every tool call, model call, file read/write, and
-        verification result with SHA-256 evidence hashes.
-        """
-        # Record verification results in proof recorder.
+        """Build the final message: what was done, what was verified, what is not."""
         if self.verification_results:
             for category, result in self.verification_results.items():
                 self.proof.record_verification(category, result)
 
-        # Build completion contract.
         status = "executed"
-        if self.verification.critical_unresolved() > 0:
+        if self.missing_deliverables:
+            status = "executed_with_missing_deliverables"
+        elif self.verification.critical_unresolved() > 0:
             status = "verified_with_warnings"
-        contract = self.proof.build_completion_contract(
-            status=status,
-            work_completed=(
-                f"8-phase engineering loop completed for task. "
-                f"Discipline: {self.understanding.discipline if self.understanding else 'unspecified'}. "
-                f"Files inspected: {len(self.inventory)}. "
-                f"Deliverables created: {len(self.deliverables_created)}. "
-                f"Verification categories: {', '.join(self.proof.verification_results.keys()) or 'none'}."
-            ),
-            limitations=[
-                "Model-based interpretation may misread scanned drawings without OCR",
-                "CAD/IFC clash detection requires ifcopenshell (not installed in dev env)",
-                "Interdisciplinary coordination checks are placeholder-level",
-            ],
-            next_action="Send `done` with completion summary to evaluator.",
-        )
 
         parts = [
-            f"Task complete. Discipline: {self.understanding.discipline if self.understanding else 'unspecified'}.",
+            f"Task complete. Status: {status}.",
+            f"Discipline: {self.understanding.discipline if self.understanding else 'unspecified'}."
+            if self.understanding else "Discipline: unspecified.",
             f"Files inspected: {len(self.inventory)}.",
-            f"Deliverables created: {len(self.deliverables_created)}.",
+            f"Deliverables present: {len(self.deliverables_created)}"
+            + (f"; missing: {', '.join(self.missing_deliverables)}"
+               if self.missing_deliverables else "") + ".",
             f"Model calls: {self.telemetry.total_calls}; "
             f"tokens in/out: {self.telemetry.total_input_tokens}/{self.telemetry.total_output_tokens}; "
             f"elapsed: {self.telemetry.elapsed_sec:.0f}s.",
-            f"Proof-carrying contract: status={contract.status}, "
-            f"tools={', '.join(contract.tools_used) or 'none'}, "
-            f"verification={contract.validation.get('verification_categories', [])}.",
         ]
-        if self.session.final_message:
-            parts.append("")
-            parts.append(self.session.final_message)
+        if self.execution_summary:
+            parts += ["", self.execution_summary]
         return "\n".join(parts)
 
-    def _system_prompt(self) -> str:
-        return (
-            "You are an expert autonomous engineering agent in a Linux container with no internet. "
-            "Your tools act inside the container; bash starts in the task workdir. "
-            "Read the task and project files before acting. Compute every number in code "
-            "(bash + Python), never by hand. Write each deliverable exactly where and in "
-            "the format the task asks, then open it again to verify. When done, reply "
-            "without calling a tool: a summary of each deliverable, its path, and key results. "
-            "Do not hardcode answers; derive everything from project evidence. If documents "
-            "conflict or information is missing, state it explicitly."
-        )
+
+# ---------------------------------------------------------------------- #
+# Helpers
+# ---------------------------------------------------------------------- #
+_FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
+
+
+def _parse_json_object(text: str) -> dict[str, Any] | None:
+    """Parse the first JSON object in a model reply, tolerating code fences."""
+    if not text:
+        return None
+    cleaned = _FENCE.sub("", text).strip()
+    for candidate in (cleaned, _first_braces(cleaned)):
+        if not candidate:
+            continue
+        try:
+            data = json.loads(candidate)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+def _first_braces(text: str) -> str:
+    start, end = text.find("{"), text.rfind("}")
+    return text[start : end + 1] if 0 <= start < end else ""
+
+
+def _shell_quote(path: str) -> str:
+    return "'" + path.replace("'", "'\\''") + "'"

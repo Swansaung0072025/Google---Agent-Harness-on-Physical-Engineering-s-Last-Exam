@@ -42,12 +42,13 @@ replaces) the official PLE repository at https://github.com/google-research/ple.
 - [x] Model client with retries, context-overflow handling, telemetry
 - [x] 8-phase engineering orchestrator skeleton
 - [x] Unit-aware calculation engine with dimensional checking
-- [ ] Discipline modules (structural/civil/electrical/mechanical) fully implemented
-- [ ] Verification engine (numerical/constraints/geometry/deliverables) fully implemented
-- [ ] Document intelligence (PDF, spreadsheet, CAD, drawing analysis)
-- [ ] Local smoke test passed
+- [x] Discipline modules (structural/civil/electrical/mechanical) implemented for common checks
+- [x] Verification engine (numerical/constraints/geometry/deliverables) implemented
+- [x] Document intelligence (PDF, spreadsheet, text) parsed from protocol bytes
+- [x] Local smoke test passed (`python scripts/smoke_local.py`)
+- [x] End-to-end loop tests passed (`pytest tests/`)
 - [ ] kit check passed (requires Docker — not available locally)
-- [ ] Dev-set artifacts generated via eval/run.py
-- [ ] Kaggle Writeup drafted (<=2,000 words, 3 figures)
+- [ ] Dev-set artifacts generated via eval/run.py (requires Docker + HF_TOKEN)
+- [x] Kaggle Writeup drafted (<=2,000 words, 3 figures); `[TBD]` values need the dev run
 - [ ] Repo committed and pushed to GitHub (requires user authorization)
 - [ ] Kaggle Writeup submitted (requires user authorization)
