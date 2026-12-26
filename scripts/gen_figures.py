@@ -1,4 +1,4 @@
-"""Generate the 3 required Kaggle Writeup figures from real dev-set results.
+"""Generate the Kaggle Writeup figures from real dev-set results.
 
 matplotlib is a dev-only tool: it is in requirements-dev.txt, not in the
 submission build (requirements.txt). Install it first with:
@@ -30,6 +30,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
+from matplotlib.ticker import MaxNLocator
 import numpy as np
 
 OUT = Path(__file__).resolve().parent.parent / "writeup" / "figures"
@@ -124,9 +125,7 @@ def task_rows(results: dict | None) -> list[dict]:
 def failure_counts(results: dict | None) -> dict[str, int]:
     """Count tasks per non-ok `kind` (ok tasks are not failures)."""
     kinds = Counter(
-        t.get("kind") or "unknown"
-        for t in task_rows(results)
-        if (t.get("kind") or "ok") != "ok"
+        kind for t in task_rows(results) if (kind := t.get("kind") or "ok") != "ok"
     )
     return dict(sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0])))
 
@@ -154,26 +153,16 @@ def gen_score_vs_cost(
         ax.set_ylabel("Dev-set score (0–1)")
         ax.set_title(f"Score vs. Cost — {len(points)} Measured Dev Tasks")
         ax.set_ylim(-0.05, 1.05)
-    elif results:
-        ax.text(
-            0.5,
-            0.5,
-            "Token data present, but no token prices given.\nPass --input-price and --output-price\n(USD per 1M tokens) to plot cost.",
-            ha="center",
-            va="center",
-            transform=ax.transAxes,
-            fontsize=11,
-            color="#7f7f7f",
-        )
-        ax.set_xlim(0, 1)
-        ax.set_ylim(0, 1)
-        ax.set_xticks([])
-        ax.set_yticks([])
     else:
         # Placeholder: annotated empty plot
-        ax.text(0.5, 0.5, "Score-vs-cost plot\nInsert real data after\neval/run.py dev run",
-                ha="center", va="center", transform=ax.transAxes, fontsize=12,
-                color="#7f7f7f")
+        msg = (
+            "No token prices given.\nPass --input-price and --output-price\n"
+            "(USD per 1M tokens) to plot cost."
+            if results
+            else "Score-vs-cost plot\nInsert real data after\neval/run.py dev run"
+        )
+        ax.text(0.5, 0.5, msg, ha="center", va="center",
+                transform=ax.transAxes, fontsize=11, color="#7f7f7f")
         ax.set_xlim(0, 1)
         ax.set_ylim(0, 1)
         ax.set_xticks([])
@@ -188,7 +177,11 @@ def gen_score_vs_cost(
 # ---------------------------------------------------------------------- #
 # Figure 3 — Failure breakdown (placeholder until real data)
 # ---------------------------------------------------------------------- #
-def gen_failure_breakdown(failures: dict[str, int] | None, out: Path = OUT) -> None:
+def gen_failure_breakdown(
+    failures: dict[str, int] | None,
+    out: Path = OUT,
+    results: dict | None = None,
+) -> None:
     fig, ax = plt.subplots(figsize=(7, 4.5))
 
     if failures:
@@ -197,7 +190,10 @@ def gen_failure_breakdown(failures: dict[str, int] | None, out: Path = OUT) -> N
         colors = plt.cm.Reds(np.linspace(0.4, 0.8, len(cats)))
         ax.bar(cats, vals, color=colors)
         ax.set_ylabel("Number of tasks")
-        ax.set_title(f"Dev-Set Failures by kind — {sum(vals)} of 29 Tasks")
+        total = len(task_rows(results))
+        ax.set_title(f"Dev-Set Failures by kind — {sum(vals)} of {total} Tasks")
+        ax.set_ylim(0, max(vals) * 1.25)
+        ax.yaxis.set_major_locator(MaxNLocator(integer=True))
         ax.tick_params(axis="x", rotation=45)
         for i, v in enumerate(vals):
             ax.text(i, v + 0.1, str(v), ha="center", va="bottom", fontsize=9)
@@ -260,12 +256,16 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     results = None
-    if args.results and Path(args.results).exists():
-        results = json.loads(Path(args.results).read_text())
+    if args.results:
+        path = Path(args.results)
+        if path.exists():
+            results = json.loads(path.read_text())
+        else:
+            print(f"WARNING: {path} not found: figures are placeholders.")
 
     gen_architecture(out)
     gen_score_vs_cost(results, args.input_price, args.output_price, out)
-    gen_failure_breakdown(failure_counts(results), out)
+    gen_failure_breakdown(failure_counts(results), out, results)
     gen_cover(out)
 
     if results:
