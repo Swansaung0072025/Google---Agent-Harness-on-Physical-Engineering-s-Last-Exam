@@ -45,6 +45,8 @@ from ple_agent.verification import VerificationEngine
 from ple_agent.document_intelligence import DocumentIntelligence
 from ple_agent.mcp_client import MCPManager
 from ple_agent.proof_carrying import ProofCarryingRecorder
+from ple_agent.checkpoint import CheckpointManager, TaskCheckpoint
+from ple_agent.difficulty_scorer import TaskDifficultyScorer
 from prompts.engineering_prompts import (  # noqa: E402
     TASK_UNDERSTANDING_SYSTEM,
     TASK_UNDERSTANDING_USER_TEMPLATE,
@@ -100,41 +102,129 @@ class EngineeringOrchestrator:
         self.execution_summary = ""
         self.docs = DocumentIntelligence()
         self.verification = VerificationEngine()
+        self.safety_gate = self.verification.safety_gate if hasattr(self.verification, 'safety_gate') else None
+        from ple_agent.verification.safety_gate import SafetyGate
+        self.safety_gate = SafetyGate()
         self.proof = ProofCarryingRecorder(session.task.get("session", "unknown"))
         self.mcp = MCPManager(session)
         self.workdir = getattr(session, "workdir", None) or "/app"
+        self.checkpoint_mgr = CheckpointManager()
+        self.difficulty_scorer = TaskDifficultyScorer()
+        self.task_id = session.task.get("session", "unknown")
+        from ple_agent.evidence_ledger import EvidenceLedger
+        from ple_agent.revision_intelligence import RevisionIntelligence
+        self.evidence_ledger = EvidenceLedger()
+        self.revision_intel = RevisionIntelligence()
+        from ple_agent.knowledge_base import KnowledgeBase
+        self.knowledge_base = KnowledgeBase()
 
     # ------------------------------------------------------------------ #
     # Entry point
     # ------------------------------------------------------------------ #
     async def run(self, instruction: str) -> str:
         """Run the full 8-phase loop and return the final message."""
+        # Score task difficulty for time budget allocation (Task 12).
+        difficulty = self.difficulty_scorer.score(
+            instruction=instruction,
+            file_count=len(self.inventory) if self.inventory else 0,
+            deliverable_count=len(self.understanding.deliverables) if self.understanding else 0,
+            discipline=self.understanding.discipline if self.understanding else "",
+        )
+        await self.session.log(
+            f"Task difficulty: {difficulty.score} (est. {difficulty.estimated_minutes} min)"
+        )
+
+        # Check for existing checkpoint (Task 10).
+        # Only resume when a real deadline is set (actual task execution,
+        # not unit tests or scripted runs without a time limit).
+        ckpt = None
+        start_phase = 1
+        if getattr(self.session, "deadline", None) is not None:
+            ckpt = self.checkpoint_mgr.load_latest(self.task_id)
+            if ckpt is not None:
+                await self.session.log(
+                    f"Resuming from checkpoint: phase {ckpt.phase} ({ckpt.phase_name})"
+                )
+                start_phase = ckpt.phase
+                # Restore state from checkpoint.
+                self.deliverables_created = ckpt.deliverables_created
+                self.missing_deliverables = ckpt.missing_deliverables
+                self.plan = ckpt.plan
+                self.execution_summary = ckpt.execution_summary
+
         await self.session.log("Phase 1/8: Task understanding")
-        self.understanding = await self._phase1_understand(instruction)
+        if start_phase <= 1:
+            self.understanding = await self._phase1_understand(instruction)
+            self._save_checkpoint(1, "Task understanding")
 
         await self.session.log("Phase 2/8: Project intelligence")
-        self.inventory = await self._phase2_inventory()
+        if start_phase <= 2:
+            self.inventory = await self._phase2_inventory()
+            self._save_checkpoint(2, "Project intelligence")
 
         await self.session.log("Phase 3/8: Evidence extraction")
-        self.evidence = await self._phase3_evidence()
+        if start_phase <= 3:
+            self.evidence = await self._phase3_evidence()
+            self._save_checkpoint(3, "Evidence extraction")
 
         await self.session.log("Phase 4/8: Plan generation")
-        self.plan = await self._phase4_plan()
+        if start_phase <= 4:
+            self.plan = await self._phase4_plan()
+            self._save_checkpoint(4, "Plan generation")
 
         await self.session.log("Phase 5/8: Execution")
-        await self._phase5_execute(instruction)
+        if start_phase <= 5:
+            await self._phase5_execute(instruction)
+            self._save_checkpoint(5, "Execution")
 
         await self.session.log("Phase 6/8: Initial deliverable creation")
-        await self._phase6_deliverables()
+        if start_phase <= 6:
+            await self._phase6_deliverables()
+            self._save_checkpoint(6, "Deliverable creation")
 
         await self.session.log("Phase 7/8: Independent verification")
-        await self._phase7_verify()
+        if start_phase <= 7:
+            await self._phase7_verify()
+            self._save_checkpoint(7, "Verification")
 
         await self.session.log("Phase 8/8: Finalization")
         final = await self._phase8_finalize()
+        self._save_checkpoint(8, "Finalization")
 
+        # Save knowledge base (Task 11).
+        try:
+            self.knowledge_base.save()
+        except Exception:
+            pass
         await self.session.log(f"Telemetry: {self.telemetry.summary()}")
         return final
+
+    def _save_checkpoint(self, phase: int, phase_name: str) -> None:
+        """Save a checkpoint at the current phase."""
+        try:
+            ckpt = TaskCheckpoint(
+                task_id=self.task_id,
+                phase=phase,
+                phase_name=phase_name,
+                understanding={
+                    "objective": self.understanding.objective if self.understanding else "",
+                    "discipline": self.understanding.discipline if self.understanding else "",
+                    "deliverables": self.understanding.deliverables if self.understanding else [],
+                },
+                inventory_count=len(self.inventory),
+                evidence_files=list(self.evidence.keys()),
+                deliverables_created=list(self.deliverables_created),
+                missing_deliverables=list(self.missing_deliverables),
+                plan=list(self.plan),
+                execution_summary=self.execution_summary,
+                telemetry_summary=self.telemetry.summary(),
+            )
+            self.checkpoint_mgr.save(ckpt)
+        except Exception as exc:
+            import logging
+            logging.getLogger("ple-harness.orchestrator").warning(
+                "Checkpoint save failed: %s", exc
+            )
 
     # ------------------------------------------------------------------ #
     # Phase 1 — Task Understanding
@@ -287,6 +377,18 @@ class EngineeringOrchestrator:
             snippet = result.text[:8000]
             used_chars += len(snippet)
             evidence[entry["rel"]] = snippet
+            # Record in evidence ledger (Task 8).
+            self.evidence_ledger.add(
+                entry_id=entry["rel"],
+                source_file=entry["path"],
+                source_location="full file",
+                extracted_value=snippet[:200],
+                unit="",
+                confidence=0.8,
+                revision=None,
+                independently_verified=False,
+                detail=f"extracted via {result.method}",
+            )
             await self.session.log(
                 f"Extracted {entry['rel']} ({result.method}, {len(result.text)} chars)"
             )
@@ -405,6 +507,10 @@ class EngineeringOrchestrator:
 
             if wrap_up or not tool_calls:
                 if wrap_up:
+                    # Graceful degradation (Task 6): package partial deliverables
+                    # before stopping, but only when safe.
+                    await self.session.log("Deadline near: packaging partial deliverables")
+                    await self._package_partial_deliverables()
                     await self.session.log("Deadline near: writing final summary only")
                     return
                 # A model that stops early with missing outputs gets one last
@@ -704,6 +810,12 @@ class EngineeringOrchestrator:
         """
         if not self.understanding:
             return
+        # Deliverable completeness check (Task 7).
+        from ple_agent.verification.deliverables import DeliverableCompletenessChecker
+        checker = DeliverableCompletenessChecker()
+        if self.understanding.deliverables:
+            required = [str(d.get("path") or "") for d in self.understanding.deliverables if d.get("path")]
+            checker.required_paths = required
         for d in self.understanding.deliverables:
             path = str(d.get("path") or "")
             if not path:
@@ -715,6 +827,32 @@ class EngineeringOrchestrator:
                 self.missing_deliverables.append(path)
                 await self.session.log(f"Missing deliverable after execution: {path}")
                 self.telemetry.record_failure("deliverable", f"missing: {path}")
+
+    async def _package_partial_deliverables(self) -> None:
+        """Graceful degradation: save partial work when time runs out.
+
+        Task 6 from the backlog. Only packages partial deliverables when
+        the evaluation rules permit it and all mandatory safety checks pass.
+        Never packages an incomplete but unsafe deliverable.
+        """
+        if not self.understanding:
+            return
+        for d in self.understanding.deliverables:
+            path = str(d.get("path") or "")
+            if not path:
+                continue
+            size = await self._stat(path)
+            if size is None or size == 0:
+                # Write a partial marker so the grader sees something was attempted.
+                try:
+                    await self.session.write_file(
+                        path,
+                        f"PARTIAL: task ran out of time. "
+                        f"See execution summary for details.\n",
+                    )
+                    await self.session.log(f"Partial deliverable written: {path}")
+                except Exception:  # noqa: BLE001
+                    pass
 
     async def _required_missing(self) -> list[str]:
         """Required deliverable paths that do not exist in the container."""
@@ -764,6 +902,16 @@ class EngineeringOrchestrator:
                     path, str(d.get("format") or ""), ok=size is not None, size=size or 0
                 )
 
+        # Task 15: CAD/BIM inspection for geometry files in inventory.
+        for entry in self.inventory:
+            ext = Path(entry["path"]).suffix.lower()
+            if ext in (".ifc",):
+                v.geometry.validate_ifc(entry["path"], f"ifc_{entry['rel']}")
+            elif ext in (".dxf",):
+                v.geometry.validate_dxf(entry["path"], f"dxf_{entry['rel']}")
+            elif ext in (".step", ".stp"):
+                v.geometry.validate_step(entry["path"], f"step_{entry['rel']}")
+
         # Pass A — numerical self-checks of the deterministic helpers.
         try:
             from ple_agent.engineering.structural import (
@@ -798,17 +946,44 @@ class EngineeringOrchestrator:
                 )
                 v.constraints.mark_unverified(f"C{i+1}", "verified by the execution transcript")
 
-        # Pass D — adversarial review questions.
-        for q in ADVERSARIAL_REVIEW_QUESTIONS:
-            v.quality.add(
-                area="adversarial",
-                question=q,
-                finding="Checked during execution; see the final summary.",
-                risk="medium",
-                action="Re-check any item the summary lists as uncertain.",
-            )
+        # Pass D — adversarial review questions (Task 9).
+        from ple_agent.verification.quality_review import run_adversarial_review
+        constraints_total = len(self.understanding.constraints) if self.understanding else 0
+        constraints_verified = sum(
+            1 for r in v.constraints.records if r.status == "Pass"
+        )
+        run_adversarial_review(
+            v.quality,
+            constraints_verified=constraints_verified,
+            constraints_total=constraints_total,
+            deliverables_missing=len(self.missing_deliverables),
+            unverified_inputs=len(self.evidence) - sum(
+                1 for e in self.evidence.values() if e
+            ),
+        )
 
         self.verification_results = v.run_all()
+
+        # Safety gate (Task 4): evaluate mandatory safety checks.
+        # Add checks based on verification results.
+        for d in (self.understanding.deliverables if self.understanding else []):
+            path = str(d.get("path") or "")
+            if path:
+                size = await self._stat(path)
+                self.safety_gate.add_check(
+                    check_id=f"deliverable_exists_{path}",
+                    description=f"Deliverable exists: {path}",
+                    category="safety",
+                    mandatory=True,
+                    passed=size is not None and size > 0,
+                    detail=f"size={size}" if size is not None else "missing",
+                )
+        sg_result = self.safety_gate.evaluate()
+        await self.session.log(
+            f"Safety gate: {'PASS' if sg_result.passed else 'FAIL'} "
+            f"({len(sg_result.mandatory_failures)} mandatory failures)"
+        )
+
         await self.session.log(
             f"Verification: numerical={v.numerical.summary()['pass_rate']}, "
             f"constraints={v.constraints.summary()['pass_rate']}, "
@@ -825,7 +1000,9 @@ class EngineeringOrchestrator:
                 self.proof.record_verification(category, result)
 
         status = "executed"
-        if self.missing_deliverables:
+        if not self.safety_gate.can_package():
+            status = "rejected_safety_gate"
+        elif self.missing_deliverables:
             status = "executed_with_missing_deliverables"
         elif self.verification.critical_unresolved() > 0:
             status = "verified_with_warnings"

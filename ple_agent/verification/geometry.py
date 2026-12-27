@@ -110,3 +110,83 @@ class GeometryVerifier:
             "unverified": unverified,
             "pass_rate": round(passed / total, 4) if total else 1.0,
         }
+
+    # ------------------------------------------------------------------ #
+    # Task 15: Additional CAD/BIM inspection helpers
+    # ------------------------------------------------------------------ #
+
+    def validate_step(self, path: str, check_id: str) -> GeometryCheck:
+        """Validate a STEP file if a reader is available."""
+        try:
+            import cadquery as cq  # type: ignore
+            shape = cq.importers.importStep(path)
+            status = "Pass"
+            detail = "STEP file imported successfully"
+        except ImportError:
+            # Fall back to basic text check
+            try:
+                with open(path) as f:
+                    head = f.read(256)
+                if "ISO-10303-21" in head:
+                    status = "Pass"
+                    detail = "STEP header found (cadquery not installed; basic check only)"
+                else:
+                    status = "Fail"
+                    detail = "STEP header not found"
+            except Exception as exc:
+                status = "Fail"
+                detail = f"read failed: {exc}"
+        except Exception as exc:
+            status = "Fail"
+            detail = f"import failed: {exc}"
+        check = GeometryCheck(
+            check_id=check_id, description="STEP file validation",
+            file_path=path, status=status, detail=detail,
+        )
+        self.checks.append(check)
+        return check
+
+    def validate_drawing_dimensions(
+        self, check_id: str, extracted_dims: list[float],
+        source_dims: list[float], tolerance_pct: float = 1.0,
+    ) -> GeometryCheck:
+        """Compare extracted drawing dimensions against source dimensions."""
+        if len(extracted_dims) != len(source_dims):
+            status = "Fail"
+            detail = f"dimension count mismatch: {len(extracted_dims)} vs {len(source_dims)}"
+        else:
+            mismatches = 0
+            for e, s in zip(extracted_dims, source_dims):
+                if abs(e - s) > abs(s) * tolerance_pct / 100.0:
+                    mismatches += 1
+            status = "Pass" if mismatches == 0 else "Fail"
+            detail = f"{mismatches} of {len(source_dims)} dimensions outside {tolerance_pct}% tolerance"
+        check = GeometryCheck(
+            check_id=check_id, description="Drawing dimension verification",
+            file_path="", status=status, detail=detail,
+        )
+        self.checks.append(check)
+        return check
+
+    def equipment_clearance_check(
+        self, check_id: str, equipment_a: dict[str, Any],
+        equipment_b: dict[str, Any], min_clearance: float,
+    ) -> GeometryCheck:
+        """Check minimum clearance between two equipment items (MEP coordination)."""
+        # Simple center-to-center distance check
+        import math
+        dx = equipment_a.get("x", 0) - equipment_b.get("x", 0)
+        dy = equipment_a.get("y", 0) - equipment_b.get("y", 0)
+        dz = equipment_a.get("z", 0) - equipment_b.get("z", 0)
+        distance = math.sqrt(dx * dx + dy * dy + dz * dz)
+        radius_a = equipment_a.get("radius", 0)
+        radius_b = equipment_b.get("radius", 0)
+        required = radius_a + radius_b + min_clearance
+        status = "Pass" if distance >= required else "Fail"
+        detail = f"distance={distance:.2f}, required={required:.2f}"
+        check = GeometryCheck(
+            check_id=check_id, description="Equipment clearance check",
+            file_path="", status=status, detail=detail,
+        )
+        self.checks.append(check)
+        return check
