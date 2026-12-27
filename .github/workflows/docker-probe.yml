@@ -44,17 +44,34 @@ jobs:
         with:
           fetch-depth: 1
       - name: Validate
+        env:
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
         run: |
           echo "Branch: ${{ github.ref_name }}"
           echo "Commit: ${{ github.sha }}"
+          MISSING=0
           for f in submission.yaml serve.py harness.py LICENSE requirements.txt; do
-            test -f $f && echo "$f: OK" || echo "$f: MISSING"
+            if test -f "$f"; then
+              echo "$f: OK"
+            else
+              echo "$f: MISSING"
+              MISSING=1
+            fi
           done
+          if [ "$MISSING" = "1" ]; then
+            echo "ERROR: Required files missing"
+            exit 1
+          fi
           echo "--- Secrets ---"
-          [ -n "${{ secrets.MODEL_PROXY_KEY }}" ] && echo "MODEL_PROXY_KEY: SET" || echo "MODEL_PROXY_KEY: NOT SET"
-          [ -n "${{ secrets.GCP_PROJECT_ID }}" ] && echo "GCP_PROJECT_ID: SET" || echo "GCP_PROJECT_ID: NOT SET"
-          [ -n "${{ secrets.HF_TOKEN }}" ] && echo "HF_TOKEN: SET" || echo "HF_TOKEN: NOT SET"
-          [ -n "${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}" ] && echo "WIF: SET" || echo "WIF: NOT SET"
+          [ -n "$MODEL_PROXY_KEY" ] && echo "MODEL_PROXY_KEY: SET" || echo "MODEL_PROXY_KEY: NOT SET"
+          [ -n "$GCP_PROJECT_ID" ] && echo "GCP_PROJECT_ID: SET" || echo "GCP_PROJECT_ID: NOT SET"
+          [ -n "$HF_TOKEN" ] && echo "HF_TOKEN: SET" || echo "HF_TOKEN: NOT SET"
+          [ -n "$GCP_WORKLOAD_IDENTITY_PROVIDER" ] && echo "WIF: SET" || echo "WIF: NOT SET"
+          [ -n "$GCP_SERVICE_ACCOUNT" ] && echo "GCP_SERVICE_ACCOUNT: SET" || echo "GCP_SERVICE_ACCOUNT: NOT SET"
 
   probe:
     if: github.event.inputs.stage == 'probe'
@@ -94,20 +111,25 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Check required credentials
+        env:
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
         run: |
-          if [ -z "${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}" ]; then
+          if [ -z "$GCP_WORKLOAD_IDENTITY_PROVIDER" ]; then
             echo "ERROR: GCP_WORKLOAD_IDENTITY_PROVIDER is not set"
             exit 1
           fi
-          if [ -z "${{ secrets.GCP_SERVICE_ACCOUNT }}" ]; then
+          if [ -z "$GCP_SERVICE_ACCOUNT" ]; then
             echo "ERROR: GCP_SERVICE_ACCOUNT is not set"
             exit 1
           fi
-          if [ -z "${{ secrets.GCP_PROJECT_ID }}" ]; then
+          if [ -z "$GCP_PROJECT_ID" ]; then
             echo "ERROR: GCP_PROJECT_ID is not set"
             exit 1
           fi
-          if [ -z "${{ secrets.MODEL_PROXY_KEY }}" ]; then
+          if [ -z "$MODEL_PROXY_KEY" ]; then
             echo "ERROR: MODEL_PROXY_KEY is not set"
             exit 1
           fi
@@ -124,10 +146,13 @@ jobs:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
       - name: Start model proxy
+        env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
         run: |
           cd ${{ env.PLE_DIR }}
-          export VERTEXAI_PROJECT=${{ secrets.GCP_PROJECT_ID }}
-          export MODEL_PROXY_KEY=${{ secrets.MODEL_PROXY_KEY }}
+          export VERTEXAI_PROJECT=$GCP_PROJECT_ID
+          export MODEL_PROXY_KEY=$MODEL_PROXY_KEY
           kit/model_proxy/start.sh &
           for i in $(seq 1 30); do
             curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
@@ -146,11 +171,13 @@ jobs:
           echo "ERROR: Proxy health check failed"
           exit 1
       - name: Authenticated model generation test
+        env:
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
         run: |
           echo "Testing authenticated model request to claude-opus-5-5..."
           RESPONSE=$(curl -s -X POST http://localhost:4000/v1/chat/completions \
             -H "Content-Type: application/json" \
-            -H "Authorization: Bearer ${{ secrets.MODEL_PROXY_KEY }}" \
+            -H "Authorization: Bearer $MODEL_PROXY_KEY" \
             -d '{"model":"claude-opus-5-5","messages":[{"role":"user","content":"Reply with OK"}],"max_tokens":10}' \
             --max-time 60)
           echo "Response: $RESPONSE"
@@ -174,24 +201,30 @@ jobs:
     timeout-minutes: 390
     steps:
       - name: Check required credentials
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
         run: |
-          if [ -z "${{ secrets.HF_TOKEN }}" ]; then
+          if [ -z "$HF_TOKEN" ]; then
             echo "ERROR: HF_TOKEN is not set"
             exit 1
           fi
-          if [ -z "${{ secrets.MODEL_PROXY_KEY }}" ]; then
+          if [ -z "$MODEL_PROXY_KEY" ]; then
             echo "ERROR: MODEL_PROXY_KEY is not set"
             exit 1
           fi
-          if [ -z "${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}" ]; then
+          if [ -z "$GCP_WORKLOAD_IDENTITY_PROVIDER" ]; then
             echo "ERROR: GCP_WORKLOAD_IDENTITY_PROVIDER is not set"
             exit 1
           fi
-          if [ -z "${{ secrets.GCP_SERVICE_ACCOUNT }}" ]; then
+          if [ -z "$GCP_SERVICE_ACCOUNT" ]; then
             echo "ERROR: GCP_SERVICE_ACCOUNT is not set"
             exit 1
           fi
-          if [ -z "${{ secrets.GCP_PROJECT_ID }}" ]; then
+          if [ -z "$GCP_PROJECT_ID" ]; then
             echo "ERROR: GCP_PROJECT_ID is not set"
             exit 1
           fi
@@ -208,10 +241,13 @@ jobs:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
       - name: Start model proxy
+        env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
         run: |
           cd ${{ env.PLE_DIR }}
-          export VERTEXAI_PROJECT=${{ secrets.GCP_PROJECT_ID }}
-          export MODEL_PROXY_KEY=${{ secrets.MODEL_PROXY_KEY }}
+          export VERTEXAI_PROJECT=$GCP_PROJECT_ID
+          export MODEL_PROXY_KEY=$MODEL_PROXY_KEY
           kit/model_proxy/start.sh &
           for i in $(seq 1 30); do
             curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
@@ -226,14 +262,15 @@ jobs:
           echo "ERROR: Proxy not ready"
           exit 1
       - name: Run task
-        run: |
-          cd ${{ env.PLE_DIR }}
-          uv run python eval/run.py $GITHUB_WORKSPACE \
-            --tasks ${{ github.event.inputs.task_id }} --trials ${{ github.event.inputs.run_trials }}
         env:
-          MODEL_PROXY_URL: http://localhost:4000
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          cd ${{ env.PLE_DIR }}
+          export MODEL_PROXY_URL=http://localhost:4000
+          uv run python eval/run.py $GITHUB_WORKSPACE \
+            --tasks ${{ github.event.inputs.task_id }} --trials ${{ github.event.inputs.run_trials }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -249,24 +286,30 @@ jobs:
     timeout-minutes: 390
     steps:
       - name: Check required credentials
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
         run: |
-          if [ -z "${{ secrets.HF_TOKEN }}" ]; then
+          if [ -z "$HF_TOKEN" ]; then
             echo "ERROR: HF_TOKEN is not set"
             exit 1
           fi
-          if [ -z "${{ secrets.MODEL_PROXY_KEY }}" ]; then
+          if [ -z "$MODEL_PROXY_KEY" ]; then
             echo "ERROR: MODEL_PROXY_KEY is not set"
             exit 1
           fi
-          if [ -z "${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}" ]; then
+          if [ -z "$GCP_WORKLOAD_IDENTITY_PROVIDER" ]; then
             echo "ERROR: GCP_WORKLOAD_IDENTITY_PROVIDER is not set"
             exit 1
           fi
-          if [ -z "${{ secrets.GCP_SERVICE_ACCOUNT }}" ]; then
+          if [ -z "$GCP_SERVICE_ACCOUNT" ]; then
             echo "ERROR: GCP_SERVICE_ACCOUNT is not set"
             exit 1
           fi
-          if [ -z "${{ secrets.GCP_PROJECT_ID }}" ]; then
+          if [ -z "$GCP_PROJECT_ID" ]; then
             echo "ERROR: GCP_PROJECT_ID is not set"
             exit 1
           fi
@@ -283,10 +326,13 @@ jobs:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
       - name: Start model proxy
+        env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
         run: |
           cd ${{ env.PLE_DIR }}
-          export VERTEXAI_PROJECT=${{ secrets.GCP_PROJECT_ID }}
-          export MODEL_PROXY_KEY=${{ secrets.MODEL_PROXY_KEY }}
+          export VERTEXAI_PROJECT=$GCP_PROJECT_ID
+          export MODEL_PROXY_KEY=$MODEL_PROXY_KEY
           kit/model_proxy/start.sh &
           for i in $(seq 1 30); do
             curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
@@ -301,14 +347,15 @@ jobs:
           echo "ERROR: Proxy not ready"
           exit 1
       - name: Run shard
-        run: |
-          cd ${{ env.PLE_DIR }}
-          uv run python eval/run.py $GITHUB_WORKSPACE \
-            --tasks ${{ github.event.inputs.shard_tasks }} --trials ${{ github.event.inputs.run_trials }}
         env:
-          MODEL_PROXY_URL: http://localhost:4000
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          cd ${{ env.PLE_DIR }}
+          export MODEL_PROXY_URL=http://localhost:4000
+          uv run python eval/run.py $GITHUB_WORKSPACE \
+            --tasks ${{ github.event.inputs.shard_tasks }} --trials ${{ github.event.inputs.run_trials }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
