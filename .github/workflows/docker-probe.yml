@@ -1,0 +1,61 @@
+name: Docker Probe and Kit Check
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_kit_check:
+        description: 'Run official kit check'
+        required: false
+        default: 'true'
+      run_eval:
+        description: 'Run eval on specific tasks (comma-separated, empty to skip)'
+        required: false
+        default: ''
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Docker
+        run: |
+          echo "=== Docker version ==="
+          docker --version
+          echo "=== Docker info ==="
+          docker info
+          echo "=== Resources ==="
+          nproc
+          free -h
+          df -h /
+
+      - name: Checkout BEAM
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Install Harbor
+        run: uv tool install harbor==0.20.0 --with websockets
+
+      - name: Install PLE kit
+        run: |
+          git clone --depth 1 https://github.com/google-research/ple.git /tmp/ple
+          cd /tmp/ple && uv sync
+
+      - name: Kit check
+        if: ${{ github.event.inputs.run_kit_check == 'true' }}
+        run: |
+          cd /tmp/ple
+          uv run python -m kit check $GITHUB_WORKSPACE
+        env:
+          MODEL_PROXY_URL: ${{ secrets.MODEL_PROXY_URL }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+
+      - name: Eval (selected tasks)
+        if: ${{ github.event.inputs.run_eval != '' }}
+        run: |
+          cd /tmp/ple
+          uv run python eval/run.py $GITHUB_WORKSPACE --tasks ${{ github.event.inputs.run_eval }}
+        env:
+          MODEL_PROXY_URL: ${{ secrets.MODEL_PROXY_URL }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
