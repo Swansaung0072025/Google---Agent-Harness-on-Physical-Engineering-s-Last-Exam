@@ -8,20 +8,20 @@
 
 ## Headline finding
 
-Most agent failures on engineering tasks are not reasoning failures. They are *plumbing* failures: the loop never ran the tool, the file was never written, the number was never recomputed, or the run ended before the deliverable existed. Our harness makes each of those failure modes impossible to hide, and it can be checked locally: 42 unit tests plus a WebSocket smoke test that runs a full task through the real server and asserts that a deliverable was written by the tool loop.
+In our own work, the failures that zeroed tasks were not reasoning failures. They were *plumbing* failures: the loop never ran the tool, the file was never written, the number was never recomputed, or the run ended before the deliverable existed. Our harness makes each of those failure modes impossible to hide, and it can be checked locally: 42 tests plus a WebSocket smoke test that runs a full task through the real server and checks that a deliverable was written by the tool loop.
 
 ## 1. Insight & Failure Analysis (25 points)
 
 ### Three non-obvious insights
 
 **Insight 1: The execution loop is the score.**
-We found four defects that silently zeroed every task while the unit tests stayed green: the server created a `Session` without starting its protocol reader, so every container request blocked forever; the tool dispatcher referenced `time` and `asyncio` without importing them, so every tool call returned `error: name 'time' is not defined`; the assistant tool-call turn was never appended before the tool results, which the API rejects on the next turn; and the dispatcher used a return-value shape the protocol never returns (`read_file` gives bytes and raises, `write_file` gives an int). A harness can only be trusted once a real task runs end to end. Ours now does, and the smoke test proves it on every change.
+We found four defects that silently zeroed every task while the unit tests stayed green: the server created a `Session` without starting its protocol reader, so every container request blocked forever; the tool dispatcher referenced `time` and `asyncio` without importing them, so every tool call returned `error: name 'time' is not defined`; the assistant tool-call turn was never appended before the tool results, which the API rejects on the next turn; and the dispatcher used a return-value shape the protocol never returns (`read_file` gives bytes and raises, `write_file` gives an int). A harness can only be trusted once a real task runs end to end. Ours now does, and the smoke test checks it on demand.
 
 **Insight 2: Verification must be independent of the model's claim.**
 A model saying "done" is not evidence. Files are checked inside the container (`test -f` plus `wc -c`), and if a required deliverable is missing the loop is not allowed to end: the harness names each missing path and forces up to two repair rounds. We never write a placeholder file, because a placeholder is graded as an answer.
 
 **Insight 3: Units and sources are where engineering answers die.**
-Every conversion goes through `pint`, so an incompatible dimension raises instead of producing a plausible wrong number. Every extracted value carries `parameter → value → unit → source file → location → revision → confidence → conflicts`. When two revisions conflict, the conflict is recorded rather than resolved silently.
+Unit conversion uses `pint`, so an incompatible dimension raises instead of producing a plausible wrong number. Each checked constraint is stored with an id, its text, the source file, the location and the revision (or `-` when the run found none). The record does not yet detect a conflict between two revisions; that is a known gap.
 
 ### Failure table (dev set)
 
@@ -57,9 +57,9 @@ The loop has 8 phases: understand → inventory → evidence → plan → execut
 
 **Source information.** Phase 2 lists every file in the container. Phase 3 reads each readable file through the protocol (base64 over WebSocket) and parses it in memory: PDFs with PyPDF2, workbooks with openpyxl (including named ranges and row numbers), text and CSV directly. A per-task character budget keeps the prompt bounded.
 
-**Execution.** The model gets three tools (`bash`, `read_file`, `write_file`) plus any MCP tools the task declares. Tool calls in one turn run concurrently under a semaphore, each result is fed back with the remaining minutes, and the transcript is compacted when it grows too large. Every number is computed in code in the container.
+**Execution.** The model gets three tools (`bash`, `read_file`, `write_file`) plus any MCP tools the task declares. Tool calls in one turn run concurrently under a semaphore, each result is fed back with the remaining minutes, and the transcript is compacted when it grows too large. The prompt tells the model to compute each number by running code in the container, never by hand.
 
-**Verification.** Pass A recomputes quantities with an independent expression. Pass B builds a constraint matrix with source traceability. Pass C checks each deliverable exists and is non-empty. Pass D records the adversarial questions ("which unit conversion could be wrong?", "could a later revision supersede this?") with the answer the run found.
+**Verification.** Pass A runs the calculation helpers on fixed sample inputs and compares each result with a hand-computed value, so a broken helper fails the check. Pass B lists the constraints the run understood, each marked unverified until the execution notes cover it. Pass C checks that each required deliverable exists in the container and has a non-zero size. Pass D records a fixed list of adversarial questions ("which unit conversion could be wrong?") with a standing note to re-check anything the summary lists as uncertain. These passes check the harness and the deliverables. They do not re-derive the task's own numbers.
 
 **Compared with a licensed engineer,** the agent does the same steps: read the governing documents, extract values, check the clause, compute, verify independently, then produce the deliverable. It differs in that simplified formulas must be disclosed as limitations, not hidden.
 
@@ -80,7 +80,7 @@ We ran one model. This writeup makes no score claim for any other model. The
 supporting evidence is the interface itself: a second run needs a different
 `MODEL_NAME` and nothing else. A second model row would cost a second full dev run.
 
-The plumbing fixes in Section 1 help every model equally; reasoning-effort and context size change how many turns a task needs.
+The plumbing fixes in Section 1 sit above the model call, so they apply to every model. How many turns a task needs will differ per model; we have not measured that.
 
 ## 4. Efficiency & Scaling (20 points)
 
@@ -100,18 +100,18 @@ Budget control is explicit: the loop stops starting new work 240 s before the ta
 
 ## 5. Clarity & Visuals (15 points)
 
-Text and figures target readers without a civil or mechanical background: engineering checks are shown as short, inspectable Python functions with inputs, formula, result and utilization ratio.
+Text and figures target readers without a civil or mechanical background: engineering checks are short, inspectable Python functions with inputs, formula and result, and a utilization ratio where the check has one.
 
 1. **Figure 1 — architecture:** `writeup/figures/architecture.svg`
-2. **Figure 2 — score vs cost:** `writeup/figures/score_vs_cost.png`
-3. **Figure 3 — failure breakdown:** `writeup/figures/failure_breakdown.png`
+2. **Figure 2 — score vs cost:** `writeup/figures/score_vs_cost.png` (placeholder: it is not made from a run yet)
+3. **Figure 3 — failure breakdown:** `writeup/figures/failure_breakdown.png` (placeholder: it is not made from a run yet)
 4. **Cover:** `writeup/figures/cover.png`
 
 ## What is verified and what is not
 
 Verified on this machine:
 
-- `pytest tests/` → 42 passed, including an end-to-end loop test with a scripted model and a real local container.
+- `pytest tests/` → 42 passed, including an end-to-end loop test with a scripted model and a local directory standing in for the task container.
 - `python scripts/smoke_local.py` → starts `serve.py`, connects a fake evaluator over WebSocket, receives `done`, confirms the tool loop wrote the deliverable, confirms progress logs and token usage frames.
 
 Not verified here:
