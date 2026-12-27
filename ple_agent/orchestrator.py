@@ -50,7 +50,6 @@ from ple_agent.evidence_ledger import EvidenceLedger
 from ple_agent.revision_intelligence import RevisionIntelligence
 from ple_agent.knowledge_base import KnowledgeBase
 from ple_agent.verification.safety_gate import SafetyGate
-from ple_agent.difficulty_scorer import TaskDifficultyScorer
 from prompts.engineering_prompts import (  # noqa: E402
     TASK_UNDERSTANDING_SYSTEM,
     TASK_UNDERSTANDING_USER_TEMPLATE,
