@@ -45,14 +45,16 @@ jobs:
           fetch-depth: 1
       - name: Validate
         env:
+          BRANCH_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
         run: |
-          echo "Branch: ${{ github.ref_name }}"
-          echo "Commit: ${{ github.sha }}"
+          echo "Branch: $BRANCH_NAME"
+          echo "Commit: $COMMIT_SHA"
           MISSING=0
           for f in submission.yaml serve.py harness.py LICENSE requirements.txt; do
             if test -f "$f"; then
@@ -98,11 +100,25 @@ jobs:
       - run: |
           cd ${{ env.PLE_DIR }}
           uv run python -c "import kit; print('kit OK')"
-      - run: python3 scripts/check_environment.py
+      - name: Capture environment
+        run: |
+          mkdir -p probe-results
+          {
+            echo "=== CPU ==="
+            nproc
+            echo "=== RAM ==="
+            free -m | awk '/^Mem:/{print $2 " MB"}'
+            echo "=== DISK ==="
+            df -m / | awk 'NR==2{print $4 " MB free"}'
+            echo "=== DOCKER VERSION ==="
+            docker --version
+            echo "=== DOCKER INFO ==="
+            docker info
+          } > probe-results/environment.txt
       - uses: actions/upload-artifact@v4
         with:
           name: probe-results
-          path: probe-results/
+          path: probe-results/environment.txt
           retention-days: 30
 
   kit-check:
@@ -261,16 +277,32 @@ jobs:
           done
           echo "ERROR: Proxy not ready"
           exit 1
+      - name: Validate inputs
+        env:
+          TASK_ID: ${{ github.event.inputs.task_id }}
+          RUN_TRIALS: ${{ github.event.inputs.run_trials }}
+        run: |
+          if ! echo "$TASK_ID" | grep -qE '^[a-zA-Z0-9_-]+$'; then
+            echo "ERROR: Invalid task_id format: $TASK_ID"
+            exit 1
+          fi
+          if ! echo "$RUN_TRIALS" | grep -qE '^[1-9][0-9]*$'; then
+            echo "ERROR: run_trials must be a positive integer"
+            exit 1
+          fi
+          echo "Inputs validated: task_id=$TASK_ID, run_trials=$RUN_TRIALS"
       - name: Run task
         env:
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          TASK_ID: ${{ github.event.inputs.task_id }}
+          RUN_TRIALS: ${{ github.event.inputs.run_trials }}
         run: |
           cd ${{ env.PLE_DIR }}
           export MODEL_PROXY_URL=http://localhost:4000
-          uv run python eval/run.py $GITHUB_WORKSPACE \
-            --tasks ${{ github.event.inputs.task_id }} --trials ${{ github.event.inputs.run_trials }}
+          uv run python eval/run.py "$GITHUB_WORKSPACE" \
+            --tasks "$TASK_ID" --trials "$RUN_TRIALS"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -346,16 +378,32 @@ jobs:
           done
           echo "ERROR: Proxy not ready"
           exit 1
+      - name: Validate inputs
+        env:
+          SHARD_TASKS: ${{ github.event.inputs.shard_tasks }}
+          RUN_TRIALS: ${{ github.event.inputs.run_trials }}
+        run: |
+          if ! echo "$SHARD_TASKS" | grep -qE '^[a-zA-Z0-9_,-]+$'; then
+            echo "ERROR: Invalid shard_tasks format"
+            exit 1
+          fi
+          if ! echo "$RUN_TRIALS" | grep -qE '^[1-9][0-9]*$'; then
+            echo "ERROR: run_trials must be a positive integer"
+            exit 1
+          fi
+          echo "Inputs validated: shard_tasks=$SHARD_TASKS, run_trials=$RUN_TRIALS"
       - name: Run shard
         env:
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SHARD_TASKS: ${{ github.event.inputs.shard_tasks }}
+          RUN_TRIALS: ${{ github.event.inputs.run_trials }}
         run: |
           cd ${{ env.PLE_DIR }}
           export MODEL_PROXY_URL=http://localhost:4000
-          uv run python eval/run.py $GITHUB_WORKSPACE \
-            --tasks ${{ github.event.inputs.shard_tasks }} --trials ${{ github.event.inputs.run_trials }}
+          uv run python eval/run.py "$GITHUB_WORKSPACE" \
+            --tasks "$SHARD_TASKS" --trials "$RUN_TRIALS"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
