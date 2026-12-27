@@ -1,0 +1,366 @@
+name: PLE Evaluation Pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: 'Pipeline stage'
+        required: true
+        default: 'dry-run'
+        type: choice
+        options: [dry-run, probe, kit-check, eval-single, eval-shard]
+      task_id:
+        description: 'Task ID for eval-single'
+        required: false
+        default: ''
+      shard_tasks:
+        description: 'Comma-separated task IDs for eval-shard'
+        required: false
+        default: ''
+      run_trials:
+        description: 'Number of trials'
+        required: false
+        default: '1'
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: ple-eval
+  cancel-in-progress: false
+
+env:
+  PLE_REPO: https://github.com/google-research/ple.git
+  PLE_DIR: /tmp/ple
+
+jobs:
+  dry-run:
+    if: github.event.inputs.stage == 'dry-run'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Validate
+        env:
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+        run: |
+          echo "Branch: ${{ github.ref_name }}"
+          echo "Commit: ${{ github.sha }}"
+          MISSING=0
+          for f in submission.yaml serve.py harness.py LICENSE requirements.txt; do
+            if test -f "$f"; then
+              echo "$f: OK"
+            else
+              echo "$f: MISSING"
+              MISSING=1
+            fi
+          done
+          if [ "$MISSING" = "1" ]; then
+            echo "ERROR: Required files missing"
+            exit 1
+          fi
+          echo "--- Secrets ---"
+          [ -n "$MODEL_PROXY_KEY" ] && echo "MODEL_PROXY_KEY: SET" || echo "MODEL_PROXY_KEY: NOT SET"
+          [ -n "$GCP_PROJECT_ID" ] && echo "GCP_PROJECT_ID: SET" || echo "GCP_PROJECT_ID: NOT SET"
+          [ -n "$HF_TOKEN" ] && echo "HF_TOKEN: SET" || echo "HF_TOKEN: NOT SET"
+          [ -n "$GCP_WORKLOAD_IDENTITY_PROVIDER" ] && echo "WIF: SET" || echo "WIF: NOT SET"
+          [ -n "$GCP_SERVICE_ACCOUNT" ] && echo "GCP_SERVICE_ACCOUNT: SET" || echo "GCP_SERVICE_ACCOUNT: NOT SET"
+
+  probe:
+    if: github.event.inputs.stage == 'probe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Resources
+        run: |
+          echo "CPUs: $(nproc)"
+          echo "RAM: $(free -m | awk '/^Mem:/{print $2}') MB"
+          echo "Disk: $(df -m / | awk 'NR==2{print $4}') MB free"
+          docker --version
+          docker info
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: astral-sh/setup-uv@v4
+        with:
+          version: "latest"
+      - run: uv tool install harbor==0.20.0 --with websockets
+      - run: |
+          git clone --depth 1 ${{ env.PLE_REPO }} ${{ env.PLE_DIR }}
+          cd ${{ env.PLE_DIR }} && uv sync --quiet
+      - run: |
+          cd ${{ env.PLE_DIR }}
+          uv run python -c "import kit; print('kit OK')"
+      - run: python3 scripts/check_environment.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-results
+          path: probe-results/
+          retention-days: 30
+
+  kit-check:
+    if: github.event.inputs.stage == 'kit-check'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check required credentials
+        env:
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+        run: |
+          if [ -z "$GCP_WORKLOAD_IDENTITY_PROVIDER" ]; then
+            echo "ERROR: GCP_WORKLOAD_IDENTITY_PROVIDER is not set"
+            exit 1
+          fi
+          if [ -z "$GCP_SERVICE_ACCOUNT" ]; then
+            echo "ERROR: GCP_SERVICE_ACCOUNT is not set"
+            exit 1
+          fi
+          if [ -z "$GCP_PROJECT_ID" ]; then
+            echo "ERROR: GCP_PROJECT_ID is not set"
+            exit 1
+          fi
+          if [ -z "$MODEL_PROXY_KEY" ]; then
+            echo "ERROR: MODEL_PROXY_KEY is not set"
+            exit 1
+          fi
+          echo "All required credentials: SET"
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: astral-sh/setup-uv@v4
+      - run: uv tool install harbor==0.20.0 --with websockets
+      - run: git clone --depth 1 ${{ env.PLE_REPO }} ${{ env.PLE_DIR }}
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - name: Start model proxy
+        env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+        run: |
+          cd ${{ env.PLE_DIR }}
+          export VERTEXAI_PROJECT=$GCP_PROJECT_ID
+          export MODEL_PROXY_KEY=$MODEL_PROXY_KEY
+          kit/model_proxy/start.sh &
+          for i in $(seq 1 30); do
+            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
+            sleep 2
+          done
+      - name: Proxy health check
+        run: |
+          for i in $(seq 1 15); do
+            RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:4000/health 2>/dev/null || echo "000")
+            if [ "$RESPONSE" = "200" ]; then
+              echo "Proxy health: OK"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "ERROR: Proxy health check failed"
+          exit 1
+      - name: Authenticated model generation test
+        env:
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+        run: |
+          echo "Testing authenticated model request to claude-opus-5-5..."
+          RESPONSE=$(curl -s -X POST http://localhost:4000/v1/chat/completions \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer $MODEL_PROXY_KEY" \
+            -d '{"model":"claude-opus-5-5","messages":[{"role":"user","content":"Reply with OK"}],"max_tokens":10}' \
+            --max-time 60)
+          echo "Response: $RESPONSE"
+          if echo "$RESPONSE" | grep -q "choices"; then
+            echo "Model generation test: PASSED"
+          else
+            echo "ERROR: Model generation test failed"
+            exit 1
+          fi
+      - name: Kit check
+        run: |
+          cd ${{ env.PLE_DIR }}
+          uv run python -m kit check $GITHUB_WORKSPACE
+        env:
+          MODEL_PROXY_URL: http://localhost:4000
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+
+  eval-single:
+    if: github.event.inputs.stage == 'eval-single'
+    runs-on: ubuntu-latest
+    timeout-minutes: 390
+    steps:
+      - name: Check required credentials
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "ERROR: HF_TOKEN is not set"
+            exit 1
+          fi
+          if [ -z "$MODEL_PROXY_KEY" ]; then
+            echo "ERROR: MODEL_PROXY_KEY is not set"
+            exit 1
+          fi
+          if [ -z "$GCP_WORKLOAD_IDENTITY_PROVIDER" ]; then
+            echo "ERROR: GCP_WORKLOAD_IDENTITY_PROVIDER is not set"
+            exit 1
+          fi
+          if [ -z "$GCP_SERVICE_ACCOUNT" ]; then
+            echo "ERROR: GCP_SERVICE_ACCOUNT is not set"
+            exit 1
+          fi
+          if [ -z "$GCP_PROJECT_ID" ]; then
+            echo "ERROR: GCP_PROJECT_ID is not set"
+            exit 1
+          fi
+          echo "All required credentials: SET"
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: astral-sh/setup-uv@v4
+      - run: uv tool install harbor==0.20.0 --with websockets
+      - run: git clone --depth 1 ${{ env.PLE_REPO }} ${{ env.PLE_DIR }}
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - name: Start model proxy
+        env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+        run: |
+          cd ${{ env.PLE_DIR }}
+          export VERTEXAI_PROJECT=$GCP_PROJECT_ID
+          export MODEL_PROXY_KEY=$MODEL_PROXY_KEY
+          kit/model_proxy/start.sh &
+          for i in $(seq 1 30); do
+            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
+            sleep 2
+          done
+      - name: Proxy health check
+        run: |
+          for i in $(seq 1 15); do
+            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; exit 0; }
+            sleep 2
+          done
+          echo "ERROR: Proxy not ready"
+          exit 1
+      - name: Run task
+        env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          cd ${{ env.PLE_DIR }}
+          export MODEL_PROXY_URL=http://localhost:4000
+          uv run python eval/run.py $GITHUB_WORKSPACE \
+            --tasks ${{ github.event.inputs.task_id }} --trials ${{ github.event.inputs.run_trials }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-${{ github.event.inputs.task_id }}
+          path: |
+            artifacts/
+            ${{ env.PLE_DIR }}/results.json
+          retention-days: 30
+
+  eval-shard:
+    if: github.event.inputs.stage == 'eval-shard'
+    runs-on: ubuntu-latest
+    timeout-minutes: 390
+    steps:
+      - name: Check required credentials
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "ERROR: HF_TOKEN is not set"
+            exit 1
+          fi
+          if [ -z "$MODEL_PROXY_KEY" ]; then
+            echo "ERROR: MODEL_PROXY_KEY is not set"
+            exit 1
+          fi
+          if [ -z "$GCP_WORKLOAD_IDENTITY_PROVIDER" ]; then
+            echo "ERROR: GCP_WORKLOAD_IDENTITY_PROVIDER is not set"
+            exit 1
+          fi
+          if [ -z "$GCP_SERVICE_ACCOUNT" ]; then
+            echo "ERROR: GCP_SERVICE_ACCOUNT is not set"
+            exit 1
+          fi
+          if [ -z "$GCP_PROJECT_ID" ]; then
+            echo "ERROR: GCP_PROJECT_ID is not set"
+            exit 1
+          fi
+          echo "All required credentials: SET"
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: astral-sh/setup-uv@v4
+      - run: uv tool install harbor==0.20.0 --with websockets
+      - run: git clone --depth 1 ${{ env.PLE_REPO }} ${{ env.PLE_DIR }}
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - name: Start model proxy
+        env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+        run: |
+          cd ${{ env.PLE_DIR }}
+          export VERTEXAI_PROJECT=$GCP_PROJECT_ID
+          export MODEL_PROXY_KEY=$MODEL_PROXY_KEY
+          kit/model_proxy/start.sh &
+          for i in $(seq 1 30); do
+            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
+            sleep 2
+          done
+      - name: Proxy health check
+        run: |
+          for i in $(seq 1 15); do
+            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; exit 0; }
+            sleep 2
+          done
+          echo "ERROR: Proxy not ready"
+          exit 1
+      - name: Run shard
+        env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          cd ${{ env.PLE_DIR }}
+          export MODEL_PROXY_URL=http://localhost:4000
+          uv run python eval/run.py $GITHUB_WORKSPACE \
+            --tasks ${{ github.event.inputs.shard_tasks }} --trials ${{ github.event.inputs.run_trials }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-shard-${{ github.run_id }}
+          path: |
+            artifacts/
+            ${{ env.PLE_DIR }}/results.json
+          retention-days: 30
