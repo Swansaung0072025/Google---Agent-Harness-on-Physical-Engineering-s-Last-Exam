@@ -25,9 +25,6 @@ from ple_agent.verification.quality_review import (
     QualityReview, run_adversarial_review, ADVERSARIAL_QUESTIONS,
 )
 
-# Task 10: Checkpoint
-from ple_agent.checkpoint import CheckpointManager, TaskCheckpoint
-
 # Task 11: Knowledge base
 from ple_agent.knowledge_base import KnowledgeBase
 
@@ -141,21 +138,6 @@ def test_quality_review_adversarial():
     assert len(qr.items) == len(ADVERSARIAL_QUESTIONS)
     high_risk = qr.high_risk_items()
     assert len(high_risk) > 0
-
-
-def test_checkpoint_save_load():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        mgr = CheckpointManager(checkpoint_dir=tmpdir)
-        ckpt = TaskCheckpoint(task_id="test1", phase=3, phase_name="Evidence")
-        path = mgr.save(ckpt)
-        assert Path(path).exists()
-        loaded = mgr.load_latest("test1")
-        assert loaded is not None
-        assert loaded.phase == 3
-        assert mgr.has_checkpoint("test1")
-        mgr.delete("test1")
-        assert not mgr.has_checkpoint("test1")
-
 
 def test_knowledge_base():
     with tempfile.TemporaryDirectory() as tmpdir:

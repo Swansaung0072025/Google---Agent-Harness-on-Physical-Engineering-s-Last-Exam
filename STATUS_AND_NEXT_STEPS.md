@@ -30,6 +30,38 @@ totals or failure counts.
 - Token usage is reported to the evaluator with each successful model call.
 - Deadline handling: wrap-up starts only when less than 240 s remain and the task budget is above 480 s, so a short task is not forced into wrap-up.
 
+## Capability status
+
+### Implemented and integrated into orchestrator
+- Task 1: Safety gate (SafetyGate in Phase 7)
+- Task 2: Evidence ledger (EvidenceLedger in Phase 3)
+- Task 3: Failure taxonomy (FailureTaxonomy, available for use)
+- Task 4: Adversarial review enhancements (10 questions in QualityReview)
+- Task 5: Deliverable completeness checker (in Phase 6)
+- Task 7: CAD/BIM inspection (GeometryVerifier in Phase 7)
+- Task 8: Cross-method verification (in VerificationEngine)
+- Task 9: Knowledge base (KnowledgeBase, saved after run)
+- Task 11: Difficulty scorer (TaskDifficultyScorer in Phase 1)
+- Task 12: Revision intelligence (RevisionIntelligence, available for use)
+- Task 13: Generalization tester (GeneralizationTester, available for use)
+- Task 14: Enhanced numerical verification (cross_method_verify, dual_calculation_check)
+- Task 15: Enhanced geometry verification (STEP validation, dimensions, clearance)
+
+### Implemented but not integrated
+- Task 3: Failure taxonomy (module exists, not called from orchestrator)
+- Task 12: Revision intelligence (module exists, not called from orchestrator)
+- Task 13: Generalization tester (module exists, not called from orchestrator)
+
+### Removed or deferred
+- Task 6: Graceful degradation (partial-file writing removed from orchestrator)
+- Task 10: Checkpoint and resume (phase-skipping removed; module deleted)
+
+### Awaiting Docker/credentials and real evaluation
+- Kit check (requires Docker)
+- Dev-set artifacts via eval/run.py (requires Docker + HF_TOKEN)
+- 29 public dev tasks end-to-end
+- Model proxy credentials (MODEL_PROXY_URL, MODEL_PROXY_KEY)
+
 ## Policy note
 
 The earlier operating rule was "no implementation until Docker, credentials, and
