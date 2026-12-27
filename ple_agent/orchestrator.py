@@ -45,13 +45,11 @@ from ple_agent.verification import VerificationEngine
 from ple_agent.document_intelligence import DocumentIntelligence
 from ple_agent.mcp_client import MCPManager
 from ple_agent.proof_carrying import ProofCarryingRecorder
-from ple_agent.checkpoint import CheckpointManager
 from ple_agent.difficulty_scorer import TaskDifficultyScorer
 from ple_agent.evidence_ledger import EvidenceLedger
 from ple_agent.revision_intelligence import RevisionIntelligence
 from ple_agent.knowledge_base import KnowledgeBase
 from ple_agent.verification.safety_gate import SafetyGate
-from ple_agent.checkpoint import CheckpointManager, TaskCheckpoint
 from ple_agent.difficulty_scorer import TaskDifficultyScorer
 from prompts.engineering_prompts import (  # noqa: E402
     TASK_UNDERSTANDING_SYSTEM,
@@ -112,7 +110,6 @@ class EngineeringOrchestrator:
         self.proof = ProofCarryingRecorder(session.task.get("session", "unknown"))
         self.mcp = MCPManager(session)
         self.workdir = getattr(session, "workdir", None) or "/app"
-        self.checkpoint_mgr = CheckpointManager()
         self.difficulty_scorer = TaskDifficultyScorer()
         self.task_id = session.task.get("session", "unknown")
         self.evidence_ledger = EvidenceLedger()
@@ -124,69 +121,39 @@ class EngineeringOrchestrator:
     # ------------------------------------------------------------------ #
     async def run(self, instruction: str) -> str:
         """Run the full 8-phase loop and return the final message."""
-        # Check for existing checkpoint (Task 10).
-        # Only resume when a real deadline is set (actual task execution,
-        # not unit tests or scripted runs without a time limit).
-        ckpt = None
-        start_phase = 1
-        if getattr(self.session, "deadline", None) is not None:
-            ckpt = self.checkpoint_mgr.load_latest(self.task_id)
-            if ckpt is not None:
-                await self.session.log(
-                    f"Resuming from checkpoint: phase {ckpt.phase} ({ckpt.phase_name})"
-                )
-                start_phase = ckpt.phase
-                # Restore state from checkpoint.
-                self.deliverables_created = ckpt.deliverables_created
-                self.missing_deliverables = ckpt.missing_deliverables
-                self.plan = ckpt.plan
-                self.execution_summary = ckpt.execution_summary
-
         await self.session.log("Phase 1/8: Task understanding")
-        if start_phase <= 1:
-            self.understanding = await self._phase1_understand(instruction)
-            # Score task difficulty now that understanding is available (Task 12).
-            difficulty = self.difficulty_scorer.score(
-                instruction=instruction,
-                file_count=len(self.inventory) if self.inventory else 0,
-                deliverable_count=len(self.understanding.deliverables) if self.understanding else 0,
-                discipline=self.understanding.discipline if self.understanding else "",
-            )
-            await self.session.log(
-                f"Task difficulty: {difficulty.score} (est. {difficulty.estimated_minutes} min)"
-            )
-            self._save_checkpoint(1, "Task understanding")
+        self.understanding = await self._phase1_understand(instruction)
+        # Score task difficulty now that understanding is available (Task 12).
+        difficulty = self.difficulty_scorer.score(
+            instruction=instruction,
+            file_count=len(self.inventory) if self.inventory else 0,
+            deliverable_count=len(self.understanding.deliverables) if self.understanding else 0,
+            discipline=self.understanding.discipline if self.understanding else "",
+        )
+        await self.session.log(
+            f"Task difficulty: {difficulty.score} (est. {difficulty.estimated_minutes} min)"
+        )
 
         await self.session.log("Phase 2/8: Project intelligence")
-        if start_phase <= 2:
-            self.inventory = await self._phase2_inventory()
+        self.inventory = await self._phase2_inventory()
 
         await self.session.log("Phase 3/8: Evidence extraction")
-        if start_phase <= 3:
-            self.evidence = await self._phase3_evidence()
+        self.evidence = await self._phase3_evidence()
 
         await self.session.log("Phase 4/8: Plan generation")
-        if start_phase <= 4:
-            self.plan = await self._phase4_plan()
+        self.plan = await self._phase4_plan()
 
         await self.session.log("Phase 5/8: Execution")
-        if start_phase <= 5:
-            await self._phase5_execute(instruction)
-            self._save_checkpoint(5, "Execution")
+        await self._phase5_execute(instruction)
 
         await self.session.log("Phase 6/8: Initial deliverable creation")
-        if start_phase <= 6:
-            await self._phase6_deliverables()
-            self._save_checkpoint(6, "Deliverable creation")
+        await self._phase6_deliverables()
 
         await self.session.log("Phase 7/8: Independent verification")
-        if start_phase <= 7:
-            await self._phase7_verify()
-            self._save_checkpoint(7, "Verification")
+        await self._phase7_verify()
 
         await self.session.log("Phase 8/8: Finalization")
         final = await self._phase8_finalize()
-        self._save_checkpoint(8, "Finalization")
 
         # Save knowledge base (Task 11).
         try:
@@ -196,32 +163,13 @@ class EngineeringOrchestrator:
         await self.session.log(f"Telemetry: {self.telemetry.summary()}")
         return final
 
-    def _save_checkpoint(self, phase: int, phase_name: str) -> None:
-        """Save a checkpoint at the current phase."""
+        # Save knowledge base (Task 11).
         try:
-            ckpt = TaskCheckpoint(
-                task_id=self.task_id,
-                phase=phase,
-                phase_name=phase_name,
-                understanding={
-                    "objective": self.understanding.objective if self.understanding else "",
-                    "discipline": self.understanding.discipline if self.understanding else "",
-                    "deliverables": self.understanding.deliverables if self.understanding else [],
-                },
-                inventory_count=len(self.inventory),
-                evidence_files=list(self.evidence.keys()),
-                deliverables_created=list(self.deliverables_created),
-                missing_deliverables=list(self.missing_deliverables),
-                plan=list(self.plan),
-                execution_summary=self.execution_summary,
-                telemetry_summary=self.telemetry.summary(),
-            )
-            self.checkpoint_mgr.save(ckpt)
-        except Exception as exc:
-            import logging
-            logging.getLogger("ple-harness.orchestrator").warning(
-                "Checkpoint save failed: %s", exc
-            )
+            self.knowledge_base.save()
+        except Exception:
+            pass
+        await self.session.log(f"Telemetry: {self.telemetry.summary()}")
+        return final
 
     # ------------------------------------------------------------------ #
     # Phase 1 — Task Understanding
@@ -504,10 +452,6 @@ class EngineeringOrchestrator:
 
             if wrap_up or not tool_calls:
                 if wrap_up:
-                    # Graceful degradation (Task 6): package partial deliverables
-                    # before stopping, but only when safe.
-                    await self.session.log("Deadline near: packaging partial deliverables")
-                    await self._package_partial_deliverables()
                     await self.session.log("Deadline near: writing final summary only")
                     return
                 # A model that stops early with missing outputs gets one last
@@ -819,32 +763,6 @@ class EngineeringOrchestrator:
                 self.missing_deliverables.append(path)
                 await self.session.log(f"Missing deliverable after execution: {path}")
                 self.telemetry.record_failure("deliverable", f"missing: {path}")
-
-    async def _package_partial_deliverables(self) -> None:
-        """Graceful degradation: save partial work when time runs out.
-
-        Task 6 from the backlog. Only packages partial deliverables when
-        the evaluation rules permit it and all mandatory safety checks pass.
-        Never packages an incomplete but unsafe deliverable.
-        """
-        if not self.understanding:
-            return
-        for d in self.understanding.deliverables:
-            path = str(d.get("path") or "")
-            if not path:
-                continue
-            size = await self._stat(path)
-            if size is None or size == 0:
-                # Write a partial marker so the grader sees something was attempted.
-                try:
-                    await self.session.write_file(
-                        path,
-                        f"PARTIAL: task ran out of time. "
-                        f"See execution summary for details.\n",
-                    )
-                    await self.session.log(f"Partial deliverable written: {path}")
-                except Exception:  # noqa: BLE001
-                    pass
 
     async def _required_missing(self) -> list[str]:
         """Required deliverable paths that do not exist in the container."""
