@@ -102,8 +102,7 @@ def cable_ampacity_check(
 
 # ---------------------------------------------------------------------- #
 # Short-circuit (simplified bolted fault)
-# ---------------------------------------------------------------------- @@
-
+# ---------------------------------------------------------------------- #
 def bolted_fault_current(
     V: float, Z_ohms: float, phases: int = 3,
 ) -> float:
@@ -120,18 +119,22 @@ def bolted_fault_current(
 def device_coordination_check(
     I_fault: float, I_device_rating: float, margin: float = 1.25,
 ) -> CalcResult:
-    """Device rating must exceed fault current with margin."""
+    """Device interrupting rating must exceed the fault current with margin.
+
+    utilization = required rating / actual rating, so Pass means the device
+    can clear the fault.
+    """
     required = I_fault * margin
-    util = I_device_rating / required
+    util = required / I_device_rating if I_device_rating > 0 else float("inf")
     return CalcResult(
         parameter="Protective device coordination",
-        formula="I_device >= margin * I_fault",
+        formula="I_device_rating >= margin * I_fault",
         inputs={"I_fault": I_fault, "I_device_rating": I_device_rating, "margin": margin, "required": required},
         result=I_device_rating,
         unit="ampere",
         acceptance_limit=required,
-        utilization=1.0 / util if util > 0 else float("inf"),
-        status=_status(1.0 / util if util > 0 else float("inf")),
+        utilization=util,
+        status=_status(util),
     )
 
 

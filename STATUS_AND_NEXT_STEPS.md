@@ -1,159 +1,154 @@
 # PLE Competition — Status & Next Steps
 
-## 📍 Current State
+## Where the entry stands
 
-**GitHub Repo:** `https://github.com/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam`  
-**Remote SHA:** `2dcbc4cbcab408b103ed09fdae95ae04e70a6ea5`  
-**Writeup SHA:** `893993482e31573b899bd651c13169850ffc2f40`  
-**Competition Deadline:** January 5, 2027, 11:59 PM UTC  
+The harness now runs a complete task with a scripted model and a local
+directory standing in for the task container. The earlier version could not:
+its WebSocket session never started a protocol reader, and every tool call
+failed before it reached the container. Those defects are fixed and covered by
+tests. No dev-set run has been made yet, so there are no dev scores, token
+totals or failure counts.
 
-## ✅ Completed
+| Check | Result |
+|-------|--------|
+| `pytest tests/` | 42 passed |
+| `python scripts/smoke_local.py` (real server + fake evaluator) | PASS: done frame, deliverable written by the tool loop, logs and usage frames |
+| `submission.yaml` model | `google-cloud/claude-opus-5-5` (valid sponsored id) |
+| `artifacts/` | Not generated (needs Docker + HF_TOKEN) |
+| `kit check` / `kit artifacts` | Not run here (needs Docker) |
+| Writeup figures | One: `writeup/figures/architecture.svg`, plus the cover. No result figures until a dev run exists |
+| Dev scores, token totals, failure counts | None yet: they need the dev run |
 
-| Item | Status |
-|------|--------|
-| Harness code (serve.py, orchestrator, verification, MCP client, etc.) | Written, committed, pushed |
-| 38 unit tests | All passing |
-| `kit validate` | PASSES |
-| `kit check` — submission.yaml | PASS |
-| `kit check` — Docker build | PASS (143 MiB bundle) |
-| `kit check` — model connectivity | PASS (with mock model via `--model-base-url`) |
-| `submission.yaml` | `model_api: google-cloud/claude-opus-5-5` (Stage 2 eligible) |
-| LICENSE | Apache 2.0 |
-| Kaggle Writeup | Drafted, all 5 rubric criteria, <2,000 words |
-| 3 required figures | Generated (architecture.svg, cover.png, failure_breakdown.png, score_vs_cost.png) |
-| Proof-carrying execution engine | SHA-256 evidence tracking for all tool/model/file/verification actions |
+## What changed in the harness
 
-## ❌ Blocked — Needs Your Action
+- `serve.py` uses `taskbridge.run`, which owns the reader task, cancellation and the `done` frame.
+- The tool loop sends valid OpenAI tool messages (assistant turn with `tool_calls` first), runs calls concurrently, and never aborts on one failed call.
+- Container access uses the real protocol API: `exec` results, `read_result` + base64, `write_file` size, `http` bytes.
+- Missing deliverables trigger up to two explicit repair rounds. No placeholder files are ever written.
+- Documents are parsed in memory from bytes read through the protocol (PDF, workbook with named ranges, text, CSV).
+- MCP traffic uses bytes bodies and accepts JSON or server-sent events.
+- Token usage is reported to the evaluator with each successful model call.
+- Deadline handling: wrap-up starts only when less than 240 s remain and the task budget is above 480 s, so a short task is not forced into wrap-up.
 
-### 1. WSL2 + Docker (CRITICAL BLOCKER)
+## Official PLE audit results (Dec 27, 2026)
 
-WSL2 disk image got corrupted. No Linux distribution is installed. Docker Engine was running inside WSL2 and is needed for `kit check` and `eval/run.py`.
+Official repo cloned at /tmp/ple-official (google-research/ple).
 
-**What to do:**
-1. Open PowerShell as Administrator
-2. Run: `wsl.exe --install` (installs WSL2 + Ubuntu)
-3. Restart if prompted
-4. Open Ubuntu, install Docker:
+### Submission validation
+- submission.yaml: PASSES official spec validation.
+- taskbridge.py: IDENTICAL to official sample.
+- requirements.txt: all 8 package versions exist on PyPI.
+- LICENSE: Apache 2.0 confirmed.
+- All 20+ Python modules import cleanly.
+
+### Environment audit
+- Docker: NOT available. No sudo, no root. Cannot install.
+- HF_TOKEN: NOT set. Dataset is gated (auto). Access requires request + token.
+- MODEL_PROXY_URL/KEY: NOT set. No model credentials.
+- gcloud: NOT configured. No Google Cloud project.
+- Pre-downloaded tasks: NONE found.
+- Harbor: NOT installed (uv tool install harbor==0.20.0 --with websockets).
+
+### What is blocked
+- kit check (requires Docker daemon)
+- eval/run.py (requires Docker + HF_TOKEN + model proxy)
+- Model benchmarking (requires model proxy)
+- Artifact generation (requires eval/run.py)
+
+### What can proceed without external access
+- Code audit against official protocol (done)
+- Research documents (done)
+- Unit tests (58 pass)
+- Smoke test (5/5 pass)
+
+## Capability status
+
+### Implemented and integrated into orchestrator
+- Task 1: Safety gate (SafetyGate in Phase 7)
+- Task 2: Evidence ledger (EvidenceLedger in Phase 3)
+- Task 3: Failure taxonomy (FailureTaxonomy, available for use)
+- Task 4: Adversarial review enhancements (10 questions in QualityReview)
+- Task 5: Deliverable completeness checker (in Phase 6)
+- Task 7: CAD/BIM inspection (GeometryVerifier in Phase 7)
+- Task 8: Cross-method verification (in VerificationEngine)
+- Task 9: Knowledge base (KnowledgeBase, saved after run)
+- Task 11: Difficulty scorer (TaskDifficultyScorer in Phase 1)
+- Task 12: Revision intelligence (RevisionIntelligence, available for use)
+- Task 13: Generalization tester (GeneralizationTester, available for use)
+- Task 14: Enhanced numerical verification (cross_method_verify, dual_calculation_check)
+- Task 15: Enhanced geometry verification (STEP validation, dimensions, clearance)
+
+### Implemented but not integrated
+- Task 3: Failure taxonomy (module exists, not called from orchestrator)
+- Task 12: Revision intelligence (module exists, not called from orchestrator)
+- Task 13: Generalization tester (module exists, not called from orchestrator)
+
+### Removed or deferred
+- Task 6: Graceful degradation (partial-file writing removed from orchestrator)
+- Task 10: Checkpoint and resume (phase-skipping removed; module deleted)
+
+### Awaiting Docker/credentials and real evaluation
+- Smoke test: 5/5 pass (local mock, uv run with websockets + deps)
+- Unit tests: 58 pass (current commit b932e28)
+- Kit check (requires Docker)
+- Dev-set artifacts via eval/run.py (requires Docker + HF_TOKEN)
+- 29 public dev tasks end-to-end
+- Model proxy credentials (MODEL_PROXY_URL, MODEL_PROXY_KEY)
+
+## Policy note
+
+The earlier operating rule was "no implementation until Docker, credentials, and
+baseline evidence are available." Commit `d1c0a67` changed this to allow
+unmeasured, locally testable development. The new modules are implemented and
+tested locally but are not competition-validated. `a0fde09` remains the
+pre-expansion checkpoint.
+
+## Remaining blockers (outside this machine)
+
+1. **Hugging Face dataset access** — request it at
+   https://huggingface.co/datasets/google/physical-engineerings-last-exam
+   then create a read token and set `HF_TOKEN`.
+2. **Docker** — needed by `kit check` and `eval/run.py`.
+3. **Dev-set run** — from a checkout of `google-research/ple`:
+
    ```bash
-   sudo apt-get update
-   sudo apt-get install -y ca-certificates curl gnupg
-   install -m 0755 -d /etc/apt/keyrings
-   curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
-   echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
-   sudo apt-get update
-   sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-   sudo dockerd &
+   uv run python -m kit check /path/to/this-repo
+   uv run python eval/run.py /path/to/this-repo     # writes artifacts/
+   uv run python -m kit artifacts /path/to/this-repo
    ```
-5. Copy harness files from Windows to WSL2:
+
+   The figure script needs matplotlib. It is not in `requirements.txt`, so the
+   submission build never installs it. Install the dev tools first:
+
    ```bash
-   cp -r "/mnt/c/Users/NYAN SWAN SAUNG/ple-harness" ~/
-   cd ~/ple-official  # clone google-research/ple here first
-   git clone --depth 1 https://github.com/google-research/ple.git
+   uv pip install -r requirements-dev.txt
+   python scripts/gen_figures.py --results runs/<run>/results.json \
+       --input-price <USD per 1M input tokens> --output-price <USD per 1M output tokens>
    ```
 
-### 2. Hugging Face Dataset Access (REQUIRED FOR eval/run.py)
+   The script writes `score_vs_cost.png` only when it has `results.json` with
+   token counts and both prices, and writes `failure_breakdown.png` only when
+   at least one task has a non-ok `kind`. It writes no placeholder figure.
+   `results.json` has no price field, so you must pass the prices.
 
-The PLE dev dataset is gated on Hugging Face. You need to request access.
+4. **Fill the `[TBD]` fields** in `writeup/writeup.md` from that run. Do not
+   estimate them: the rules void entries with invented data.
+5. **Commit and push.** `artifacts/` must be committed (it is no longer in
+   `.gitignore`).
+6. **Submit on Kaggle** — the writeup, the repository link, and the 40-character
+   commit SHA.
 
-**What to do:**
-1. Go to https://huggingface.co/datasets/google/physical-engineerings-last-exam
-2. Click "Request access to this repository"
-3. Wait for approval (usually quick)
-4. Create a read token at https://huggingface.co/settings/tokens
-5. Set it as `HF_TOKEN` environment variable
-
-### 3. Generate Real artifacts/ and Dev-Set Scores
-
-Once WSL2 + Docker + HF access are ready:
-
-```bash
-# In WSL2 Ubuntu
-cd /root/ple-official
-export PATH="$HOME/.local/bin:$PATH"
-export HF_TOKEN="YOUR_HF_TOKEN_HERE"
-
-# Run kit check (full validation with Docker)
-uv run python -m kit check ~/ple-harness --env-file ~/ple-harness/local.env --model-base-url http://172.23.20.122:11434/v1 --no-smoke
-
-# Run dev-set benchmark (generates artifacts/)
-uv run python eval/run.py ~/ple-harness
-
-# Validate artifacts
-uv run python -m kit artifacts ~/ple-harness
-
-# Regenerate figures with real data
-uv run python scripts/gen_figures.py --results runs/<run-dir>/results.json --out writeup/figures/
-```
-
-### 4. Fill in Writeup with Real Data
-
-Replace all `[TBD]` markers in `writeup/writeup.md` with real measured values from the dev run.
-
-### 5. Commit and Push (YOUR AUTHORIZATION NEEDED)
-
-I will NOT push to GitHub without your explicit "go ahead."
-
-Once you authorize:
-```bash
-git add -A
-git commit -m "Final submission with real dev-set results"
-git push origin main
-```
-Record the new 40-char SHA and update the writeup.
-
-### 6. Submit Kaggle Writeup (YOUR AUTHORIZATION NEEDED)
-
-I cannot automate Kaggle website submission. You need to:
-
-1. Go to https://www.kaggle.com/competitions/physical-engineerings-last-exam/writeups
-2. Click "New Writeup"
-3. Paste content from `writeup/writeup.md`
-4. Add GitHub repo link under Project Links
-5. Paste 40-char commit SHA at the top
-6. Upload the 3 figures from `writeup/figures/`
-7. Click Submit
-
-## 📋 Writeup Sections (Ready)
-
-The writeup at `writeup/writeup.md` covers all 5 rubric criteria:
-
-1. **Insight & Failure Analysis** (25 pts) — 3 non-obvious insights, failure table, ablations
-2. **Engineering Reasoning** (25 pts) — Task walkthrough vs. licensed engineer workflow
-3. **Cross-Model Generalizability** (15 pts) — Model comparison table
-4. **Efficiency & Scaling** (20 pts) — Score-vs-cost curve, plateau analysis
-5. **Clarity & Visuals** (15 pts) — 3 required figures + cover image
-
-All `[TBD]` markers need real data from `eval/run.py`.
-
-## 🛠 Quick Reference Commands
+## Quick commands
 
 ```bash
-# Validate submission (no Docker needed)
-uv run python -m kit validate /path/to/ple-harness
-
-# Full kit check (needs Docker)
-uv run python -m kit check /path/to/ple-harness --env-file /path/to/local.env --model-base-url http://<host-ip>:11434/v1 --no-smoke
-
-# Run dev-set benchmark (needs Docker + HF_TOKEN + model endpoint)
-uv run python eval/run.py /path/to/ple-harness
-
-# Validate artifacts
-uv run python -m kit artifacts /path/to/ple-harness
-
-# Get commit SHA
-git rev-parse HEAD
+uv pip install -r requirements-dev.txt  # adds matplotlib for the figures only
+python -m pytest tests/ -q            # unit + end-to-end loop tests
+python scripts/smoke_local.py         # full server smoke test, no model needed
+python scripts/mock_model_server.py   # fake OpenAI-compatible endpoint on :11434
 ```
 
-## 🎯 Priority Order
+## Do not break these rules
 
-1. Fix WSL2 + Docker (blocker for everything else)
-2. Request HF dataset access
-3. Run kit check → confirm "ready to submit"
-4. Run eval/run.py → generate artifacts/ + real scores
-5. Update writeup with real data
-6. Commit + push (authorize me)
-7. Submit Kaggle Writeup (you do this manually)
-
----
-
-**I will not push to GitHub or submit to Kaggle without your explicit authorization.** Once you've completed steps 1-5 above, tell me "go ahead" and I'll handle the commit, push, and walk you through the Kaggle submission.
+- No hardcoded answers, and no reading your own `artifacts/` at run time.
+- No API keys in the repository or in `submission.yaml`.
+- Telemetry stays metadata-only: counts, tokens, durations, failure categories.

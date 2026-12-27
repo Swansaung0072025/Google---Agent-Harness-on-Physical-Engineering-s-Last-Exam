@@ -1,0 +1,4 @@
+# Development-only tools. Not used by the submission build (submission.yaml
+# installs requirements.txt only). Needed for the writeup figure script.
+-r requirements.txt
+matplotlib==3.11.2

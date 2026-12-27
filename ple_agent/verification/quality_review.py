@@ -7,7 +7,7 @@ constraint, and any unresolved conflicts.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 
@@ -54,3 +54,61 @@ class QualityReview:
         for i in self.items:
             lines.append(f"| {i.area} | {i.question} | {i.finding} | {i.risk} | {i.action} |")
         return "\n".join(lines)
+
+
+# Standard adversarial review questions (Task 9).
+ADVERSARIAL_QUESTIONS = [
+    ("units", "Which unit conversion could be wrong?", "high"),
+    ("assumptions", "Which input was assumed rather than measured?", "high"),
+    ("standards", "Which code clause was applied without verification?", "medium"),
+    ("geometry", "Which dimension or coordinate could be misread?", "medium"),
+    ("revisions", "Which document revision might be superseded?", "high"),
+    ("calculation", "Which arithmetic step could have a sign or decimal error?", "high"),
+    ("deliverables", "Which required file might be missing or empty?", "medium"),
+    ("safety", "Which mandatory safety check might be unverified?", "high"),
+    ("feasibility", "Which design element might be infeasible to build?", "medium"),
+    ("conflicts", "Which conflicting values across documents were not resolved?", "high"),
+]
+
+
+def run_adversarial_review(
+    quality_review: QualityReview,
+    constraints_verified: int = 0,
+    constraints_total: int = 0,
+    deliverables_missing: int = 0,
+    unverified_inputs: int = 0,
+) -> QualityReview:
+    """Populate a QualityReview with standard adversarial questions.
+
+    Task 9 from the backlog. Adjusts risk levels based on actual verification
+    state: more unverified constraints raise risk, missing deliverables raise
+    risk, etc.
+    """
+    for area, question, base_risk in ADVERSARIAL_QUESTIONS:
+        risk = base_risk
+        finding = "Checked during execution; see final summary."
+        action = "Re-check any item the summary lists as uncertain."
+
+        if area == "deliverables" and deliverables_missing > 0:
+            risk = "high"
+            finding = f"{deliverables_missing} deliverable(s) missing."
+            action = "Create all missing deliverables before finalizing."
+        elif area == "constraints" and constraints_total > 0:
+            unverified_pct = (constraints_total - constraints_verified) / constraints_total
+            if unverified_pct > 0.5:
+                risk = "high"
+                finding = f"{constraints_total - constraints_verified} of {constraints_total} constraints unverified."
+                action = "Verify all constraints before finalizing."
+        elif area == "assumptions" and unverified_inputs > 0:
+            risk = "high"
+            finding = f"{unverified_inputs} input(s) not independently verified."
+            action = "Verify all engineering inputs against source documents."
+
+        quality_review.add(
+            area=area,
+            question=question,
+            finding=finding,
+            risk=risk,
+            action=action,
+        )
+    return quality_review

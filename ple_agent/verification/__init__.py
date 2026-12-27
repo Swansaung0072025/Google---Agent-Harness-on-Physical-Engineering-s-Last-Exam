@@ -6,11 +6,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from ple_agent.verification.numerical import NumericalVerifier, verify_calc_result
+from ple_agent.verification.numerical import NumericalVerifier
 from ple_agent.verification.constraints import ConstraintVerifier
 from ple_agent.verification.geometry import GeometryVerifier
 from ple_agent.verification.deliverables import DeliverableVerifier
 from ple_agent.verification.quality_review import QualityReview
+from ple_agent.verification.safety_gate import SafetyGate
 
 
 class VerificationEngine:
@@ -23,6 +24,7 @@ class VerificationEngine:
         self.geometry = GeometryVerifier()
         self.deliverables = DeliverableVerifier()
         self.quality = QualityReview()
+        self.safety_gate = SafetyGate()
 
     def run_all(self) -> dict[str, Any]:
         return {

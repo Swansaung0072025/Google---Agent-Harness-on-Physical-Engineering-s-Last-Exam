@@ -7,7 +7,7 @@ magnitudes, rounding, and unit conversions.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 
@@ -125,3 +125,58 @@ def verify_calc_result(
     if independent_recompute is not None:
         verifier.recompute(parameter, result, independent_recompute, input_summary)
     verifier.unit_check(parameter, dimensionally_consistent, input_summary)
+
+
+# ---------------------------------------------------------------------- #
+# Task 13: Cross-method verification helpers
+# ---------------------------------------------------------------------- #
+
+def cross_method_verify(
+    verifier: NumericalVerifier,
+    parameter: str,
+    method_a_result: float,
+    method_b_result: float,
+    method_a_name: str = "analytical",
+    method_b_name: str = "numerical",
+    tolerance: float | None = None,
+    input_summary: str = "",
+) -> NumericCheck:
+    """Compare two independent methods (e.g., analytical vs numerical).
+
+    Task 13 from the backlog. Wraps NumericalVerifier.recompute with
+    method names for traceability. Returns the NumericCheck record.
+    """
+    check = verifier.recompute(
+        parameter=f"{parameter} ({method_a_name} vs {method_b_name})",
+        result_a=method_a_result,
+        result_b=method_b_result,
+        input_summary=input_summary,
+    )
+    return check
+
+
+def dual_calculation_check(
+    verifier: NumericalVerifier,
+    parameter: str,
+    primary_result: float,
+    secondary_result: float,
+    dimensionally_consistent: bool = True,
+    input_summary: str = "",
+) -> list[NumericCheck]:
+    """Run both a recomputation check and a unit check on a dual result.
+
+    Used when two independent implementations of the same formula exist.
+    """
+    checks = []
+    checks.append(verifier.recompute(
+        parameter=parameter,
+        result_a=primary_result,
+        result_b=secondary_result,
+        input_summary=input_summary,
+    ))
+    checks.append(verifier.unit_check(
+        parameter=parameter,
+        dimensionally_consistent=dimensionally_consistent,
+        input_summary=input_summary,
+    ))
+    return checks

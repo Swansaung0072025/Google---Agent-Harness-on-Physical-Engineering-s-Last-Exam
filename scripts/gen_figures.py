@@ -1,25 +1,38 @@
-"""Generate the 3 required Kaggle Writeup figures from real dev-set results.
+"""Generate the Kaggle Writeup figures from real dev-set results.
+
+matplotlib is a dev-only tool: it is in requirements-dev.txt, not in the
+submission build (requirements.txt). Install it first with:
+  uv pip install -r requirements-dev.txt
 
 Run after `eval/run.py` produces results.json:
-  uv run python scripts/gen_figures.py --results runs/<run>/results.json --out writeup/figures/
+  uv run python scripts/gen_figures.py --results runs/<run>/results.json \
+      --input-price <USD per 1M input tokens> --output-price <USD per 1M output tokens>
 
 Figures:
   1. architecture.svg  — harness architecture diagram
-  2. score_vs_cost.png — dev-set score vs. compute budget
-  3. failure_breakdown.png — dev-set failures by category
-  4. cover.png — Media Gallery cover image
+  2. cover.png — Media Gallery cover image
+  3. score_vs_cost.png — dev-set score vs. estimated cost per task
+  4. failure_breakdown.png — dev-set failures by `kind` from results.json
+
+`results.json` has no cost field, so cost is computed from `tokens.input` and
+`tokens.output` and the prices you pass. `tokens.cache` is not priced here.
+The two result figures are written only when the data they need exists: a
+results.json with token counts and both prices for the cost figure, and at
+least one non-ok task for the failure figure. No placeholder figure is written.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+from collections import Counter
 from pathlib import Path
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
+from matplotlib.ticker import MaxNLocator
 import numpy as np
 
 OUT = Path(__file__).resolve().parent.parent / "writeup" / "figures"
@@ -28,7 +41,7 @@ OUT = Path(__file__).resolve().parent.parent / "writeup" / "figures"
 # ---------------------------------------------------------------------- #
 # Figure 1 — Architecture diagram (SVG, hand-drawn for crispness)
 # ---------------------------------------------------------------------- #
-def gen_architecture() -> None:
+def gen_architecture(out: Path = OUT) -> None:
     fig, ax = plt.subplots(figsize=(10, 6))
     ax.set_xlim(0, 10)
     ax.set_ylim(0, 6)
@@ -85,82 +98,107 @@ def gen_architecture() -> None:
     arrow(0.3, 1.2, 2.0, 0.5, "deliverables → graded")
 
     plt.tight_layout()
-    plt.savefig(OUT / "architecture.svg", format="svg", bbox_inches="tight")
+    plt.savefig(out / "architecture.svg", format="svg", bbox_inches="tight")
     plt.close()
 
 
 # ---------------------------------------------------------------------- #
-# Figure 2 — Score-vs-cost plot (placeholder until real data)
+# Figure 2 — Score-vs-cost plot (only when a run gives data and prices)
 # ---------------------------------------------------------------------- #
-def gen_score_vs_cost(results: dict | None) -> None:
+def task_cost(task: dict, input_price: float | None, output_price: float | None) -> float | None:
+    """Estimated cost in USD from a task's token counts, or None if unknown."""
+    if input_price is None or output_price is None:
+        return None
+    tokens = task.get("tokens") or {}
+    if not tokens:
+        return None
+    n_in = tokens.get("input") or 0
+    n_out = tokens.get("output") or 0
+    return (n_in / 1e6) * input_price + (n_out / 1e6) * output_price
+
+
+def task_rows(results: dict | None) -> list[dict]:
+    """Per-task records from results.json (`tasks` is a list, not a dict)."""
+    if not results:
+        return []
+    return [t for t in results.get("tasks") or [] if isinstance(t, dict)]
+
+
+def failure_counts(results: dict | None) -> dict[str, int]:
+    """Count tasks per non-ok `kind` (ok tasks are not failures)."""
+    kinds = Counter(
+        kind for t in task_rows(results) if (kind := t.get("kind") or "ok") != "ok"
+    )
+    return dict(sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+def gen_score_vs_cost(
+    results: dict | None,
+    input_price: float | None = None,
+    output_price: float | None = None,
+    out: Path = OUT,
+) -> bool:
+    """Plot score vs. estimated cost. Write nothing and return False without data."""
+    points = [
+        (c, r)
+        for r in task_rows(results)
+        if r.get("measured")
+        and (c := task_cost(r, input_price, output_price)) is not None
+    ]
+    if not points:
+        return False
+
     fig, ax = plt.subplots(figsize=(7, 4.5))
-
-    if results:
-        # Real data: tasks with score and cost
-        tasks = []
-        scores = []
-        costs = []
-        for tid, r in results.get("tasks", {}).items():
-            score = r.get("normalized_score", 0.0)
-            cost = r.get("cost", {}).get("total", 0.0) if isinstance(r.get("cost"), dict) else 0.0
-            tasks.append(tid)
-            scores.append(score)
-            costs.append(cost)
-        ax.scatter(costs, scores, c="#1f4e79", s=60, alpha=0.7, edgecolors="white")
-        ax.set_xlabel("Estimated cost per task")
-        ax.set_ylabel("Dev-set normalized score (0–1)")
-        ax.set_title("Score vs. Cost — 29 Dev Tasks")
-    else:
-        # Placeholder: annotated empty plot
-        ax.text(0.5, 0.5, "Score-vs-cost plot\nInsert real data after\neval/run.py dev run",
-                ha="center", va="center", transform=ax.transAxes, fontsize=12,
-                color="#7f7f7f")
-        ax.set_xlim(0, 1)
-        ax.set_ylim(0, 1)
-        ax.set_xticks([])
-        ax.set_yticks([])
-
+    costs = [c for c, _ in points]
+    scores = [r.get("score", 0.0) for _, r in points]
+    ax.scatter(costs, scores, c="#1f4e79", s=60, alpha=0.7, edgecolors="white")
+    ax.set_xlabel("Estimated cost per task (USD)")
+    ax.set_ylabel("Dev-set score (0–1)")
+    ax.set_title(f"Score vs. Cost — {len(points)} Measured Dev Tasks")
+    ax.set_ylim(-0.05, 1.05)
     ax.grid(True, alpha=0.3)
     plt.tight_layout()
-    plt.savefig(OUT / "score_vs_cost.png", dpi=150, bbox_inches="tight")
+    plt.savefig(out / "score_vs_cost.png", dpi=150, bbox_inches="tight")
     plt.close()
+    return True
 
 
 # ---------------------------------------------------------------------- #
-# Figure 3 — Failure breakdown (placeholder until real data)
+# Figure 3 — Failure breakdown (only when a run gives failures)
 # ---------------------------------------------------------------------- #
-def gen_failure_breakdown(failures: dict[str, int] | None) -> None:
+def gen_failure_breakdown(
+    failures: dict[str, int] | None,
+    out: Path = OUT,
+    results: dict | None = None,
+) -> bool:
+    """Plot failures by kind. Write nothing and return False when there are none."""
+    if not failures:
+        return False
+
     fig, ax = plt.subplots(figsize=(7, 4.5))
-
-    if failures:
-        cats = list(failures.keys())
-        vals = list(failures.values())
-        colors = plt.cm.Reds(np.linspace(0.4, 0.8, len(cats)))
-        ax.bar(cats, vals, color=colors)
-        ax.set_ylabel("Number of failures")
-        ax.set_title("Dev-Set Failure Breakdown — 29 Tasks")
-        ax.tick_params(axis="x", rotation=45)
-        for i, v in enumerate(vals):
-            ax.text(i, v + 0.1, str(v), ha="center", va="bottom", fontsize=9)
-    else:
-        ax.text(0.5, 0.5, "Failure breakdown\nInsert real data after\neval/run.py dev run",
-                ha="center", va="center", transform=ax.transAxes, fontsize=12,
-                color="#7f7f7f")
-        ax.set_xlim(0, 1)
-        ax.set_ylim(0, 1)
-        ax.set_xticks([])
-        ax.set_yticks([])
-
+    cats = list(failures.keys())
+    vals = list(failures.values())
+    colors = plt.cm.Reds(np.linspace(0.4, 0.8, len(cats)))
+    ax.bar(cats, vals, color=colors)
+    ax.set_ylabel("Number of tasks")
+    total = len(task_rows(results))
+    ax.set_title(f"Dev-Set Failures by kind — {sum(vals)} of {total} Tasks")
+    ax.set_ylim(0, max(vals) * 1.25)
+    ax.yaxis.set_major_locator(MaxNLocator(integer=True))
+    ax.tick_params(axis="x", rotation=45)
+    for i, v in enumerate(vals):
+        ax.text(i, v + 0.1, str(v), ha="center", va="bottom", fontsize=9)
     ax.grid(True, alpha=0.3, axis="y")
     plt.tight_layout()
-    plt.savefig(OUT / "failure_breakdown.png", dpi=150, bbox_inches="tight")
+    plt.savefig(out / "failure_breakdown.png", dpi=150, bbox_inches="tight")
     plt.close()
+    return True
 
 
 # ---------------------------------------------------------------------- #
 # Cover image
 # ---------------------------------------------------------------------- #
-def gen_cover() -> None:
+def gen_cover(out: Path = OUT) -> None:
     fig, ax = plt.subplots(figsize=(8, 4.5))
     ax.set_xlim(0, 8)
     ax.set_ylim(0, 4.5)
@@ -175,7 +213,7 @@ def gen_cover() -> None:
     ax.text(4, 1.2, "Autonomous engineering agent with\ndeterministic verification & evidence tracking",
             ha="center", va="center", fontsize=11, color="#e8f4fd")
     plt.tight_layout()
-    plt.savefig(OUT / "cover.png", dpi=150, bbox_inches="tight", facecolor="#1f4e79")
+    plt.savefig(out / "cover.png", dpi=150, bbox_inches="tight", facecolor="#1f4e79")
     plt.close()
 
 
@@ -183,19 +221,49 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--results", help="Path to results.json from eval/run.py")
     ap.add_argument("--out", default=str(OUT), help="Output directory for figures")
+    ap.add_argument(
+        "--input-price",
+        type=float,
+        default=None,
+        help="USD per 1M input tokens (needed for the cost figure)",
+    )
+    ap.add_argument(
+        "--output-price",
+        type=float,
+        default=None,
+        help="USD per 1M output tokens (needed for the cost figure)",
+    )
     args = ap.parse_args()
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
     results = None
-    if args.results and Path(args.results).exists():
-        results = json.loads(Path(args.results).read_text())
+    if args.results:
+        path = Path(args.results)
+        if path.exists():
+            results = json.loads(path.read_text())
+        else:
+            print(f"WARNING: {path} not found: result figures will not be written.")
 
-    gen_architecture()
-    gen_score_vs_cost(results)
-    gen_failure_breakdown(None)
-    gen_cover()
+    gen_architecture(out)
+    wrote_cost = gen_score_vs_cost(results, args.input_price, args.output_price, out)
+    wrote_failures = gen_failure_breakdown(failure_counts(results), out, results)
+    gen_cover(out)
+
+    if results:
+        rows = task_rows(results)
+        measured = [t for t in rows if t.get("measured")]
+        print(f"Read {len(rows)} tasks ({len(measured)} measured) from {args.results}")
+        if not wrote_cost:
+            if args.input_price is None or args.output_price is None:
+                print("No token prices given: score_vs_cost.png was not written.")
+            else:
+                print("No measured task with token counts: score_vs_cost.png was not written.")
+        if not wrote_failures:
+            print("No failed task in results.json: failure_breakdown.png was not written.")
+    else:
+        print("No results.json given: score_vs_cost.png and failure_breakdown.png were not written.")
 
     print(f"Figures written to {out}")
 

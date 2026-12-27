@@ -10,7 +10,7 @@ venv/
 .venv
 
 # PLE harness
-artifacts/
+# artifacts/ must be COMMITTED: the evaluator grades the dev-set export.
 runs/
 *.log
 

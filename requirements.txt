@@ -1,8 +1,10 @@
-openai>=1.40.0
-websockets>=13.0
-python-dotenv>=1.0.0
-PyPDF2>=3.0.0
-openpyxl>=3.1.0
-ezdxf>=1.1.0
-numpy>=1.26.0
-pint>=0.24.0
+# Pinned to the versions the harness was tested with, so the competition
+# build resolves the same packages later.
+openai==3.76.1
+websockets==17.4
+python-dotenv==1.2.5
+PyPDF2==3.0.1
+openpyxl==3.1.5
+ezdxf==1.4.5
+numpy==2.5.5
+pint==0.26.2
