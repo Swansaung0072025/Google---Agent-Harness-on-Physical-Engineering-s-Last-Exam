@@ -92,9 +92,8 @@ jobs:
     steps:
       - name: Check secrets
         run: |
-          for s in MODEL_PROXY_KEY GCP_PROJECT_ID; do
-            [ -n "${{ secrets[$s] }}" ] && echo "$s: SET" || echo "$s: NOT SET (may fail)"
-          done
+          [ -n "${{ secrets.MODEL_PROXY_KEY }}" ] && echo "MODEL_PROXY_KEY: SET" || echo "MODEL_PROXY_KEY: NOT SET (may fail)"
+          [ -n "${{ secrets.GCP_PROJECT_ID }}" ] && echo "GCP_PROJECT_ID: SET" || echo "GCP_PROJECT_ID: NOT SET (may fail)"
       - uses: actions/checkout@v4
         with: { fetch-depth: 1 }
       - uses: astral-sh/setup-uv@v4
@@ -117,6 +116,22 @@ jobs:
             curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
             sleep 2
           done
+      - name: Proxy health check
+        if: ${{ secrets.GCP_PROJECT_ID != '' }}
+        run: |
+          echo "Checking proxy health..."
+          for i in $(seq 1 15); do
+            RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:4000/health 2>/dev/null || echo "000")
+            if [ "$RESPONSE" = "200" ]; then
+              echo "Proxy health: OK (HTTP $RESPONSE)"
+              exit 0
+            fi
+            echo "Attempt $i: HTTP $RESPONSE, retrying..."
+            sleep 2
+          done
+          echo "ERROR: Proxy health check failed after 15 attempts"
+          exit 1
+
       - name: Kit check
         run: |
           cd ${{ env.PLE_DIR }}
@@ -157,6 +172,16 @@ jobs:
             curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
             sleep 2
           done
+      - name: Proxy health check
+        if: ${{ secrets.GCP_PROJECT_ID != '' }}
+        run: |
+          for i in $(seq 1 15); do
+            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; exit 0; }
+            sleep 2
+          done
+          echo "ERROR: Proxy not ready"
+          exit 1
+
       - name: Run task
         run: |
           cd ${{ env.PLE_DIR }}
@@ -207,6 +232,16 @@ jobs:
             curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
             sleep 2
           done
+      - name: Proxy health check
+        if: ${{ secrets.GCP_PROJECT_ID != '' }}
+        run: |
+          for i in $(seq 1 15); do
+            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; exit 0; }
+            sleep 2
+          done
+          echo "ERROR: Proxy not ready"
+          exit 1
+
       - name: Run shard
         run: |
           cd ${{ env.PLE_DIR }}
