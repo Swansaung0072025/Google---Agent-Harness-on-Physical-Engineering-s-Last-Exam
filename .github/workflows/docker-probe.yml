@@ -1,34 +1,127 @@
-name: Docker Probe and Kit Check
+name: PLE Evaluation Pipeline
 
 on:
   workflow_dispatch:
     inputs:
-      run_kit_check:
-        description: 'Run official kit check'
-        required: false
-        default: 'true'
-      run_eval:
-        description: 'Run eval on specific tasks (comma-separated, empty to skip)'
+      stage:
+        description: 'Pipeline stage to run'
+        required: true
+        default: 'probe'
+        type: choice
+        options:
+          - probe
+          - kit-check
+          - eval-single
+          - eval-shard
+      task_id:
+        description: 'Task ID for eval-single (e.g., data-hall-mep-routing)'
         required: false
         default: ''
+      shard_tasks:
+        description: 'Comma-separated task IDs for eval-shard'
+        required: false
+        default: ''
+      run_trials:
+        description: 'Number of trials (1 for probe, 3 for final)'
+        required: false
+        default: '1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ple-eval-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  # ============================================
+  # Stage 1: Environment Probe
+  # ============================================
   probe:
+    if: ${{ inputs.stage == 'probe' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - name: Check Docker
+      - name: Measure runner resources
         run: |
-          echo "=== Docker version ==="
+          echo "=== Runner Info ==="
+          echo "OS: $(uname -a)"
+          echo "Arch: $(uname -m)"
+          echo "CPUs: $(nproc)"
+          echo "Memory: $(free -m | awk '/^Mem:/{print $2}') MB"
+          echo "Disk total: $(df -m / | awk 'NR==2{print $2}') MB"
+          echo "Disk available: $(df -m / | awk 'NR==2{print $4}') MB"
+          echo "Python: $(python3 --version)"
+          echo "=== Docker ==="
           docker --version
-          echo "=== Docker info ==="
-          docker info
-          echo "=== Resources ==="
-          nproc
-          free -h
-          df -h /
+          docker info || echo "DOCKER_INFO_FAILED"
+          echo "=== Docker disk usage ==="
+          docker system df 2>/dev/null || echo "no docker df"
 
       - name: Checkout BEAM
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          version: "latest"
+
+      - name: Install Harbor
+        run: |
+          uv tool install harbor==0.20.0 --with websockets
+          harbor --version
+          python3 -c "import websockets; print('websockets', websockets.__version__)"
+
+      - name: Clone PLE kit
+        run: |
+          git clone --depth 1 https://github.com/google-research/ple.git /tmp/ple
+          cd /tmp/ple && uv sync --quiet
+
+      - name: Verify kit import
+        run: |
+          cd /tmp/ple
+          uv run python -c "import kit; print('kit OK')"
+          uv run python -m kit models | head -5
+
+      - name: Run environment check script
+        run: python3 scripts/check_environment.py
+
+      - name: Save probe results
+        run: |
+          mkdir -p probe-results
+          {
+            echo "timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "cpus=$(nproc)"
+            echo "mem_mb=$(free -m | awk '/^Mem:/{print $2}')"
+            echo "disk_avail_mb=$(df -m / | awk 'NR==2{print $4}')"
+            echo "docker_version=$(docker --version)"
+            echo "python_version=$(python3 --version)"
+            echo "uv_version=$(uv --version)"
+            echo "harbor_version=$(harbor --version 2>&1 | head -1)"
+          } > probe-results/probe.txt
+          cat probe-results/probe.txt
+
+      - name: Upload probe results
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-results
+          path: probe-results/
+          retention-days: 30
+
+  # ============================================
+  # Stage 2: Kit Check (spec + build + model)
+  # ============================================
+  kit-check:
+    if: ${{ inputs.stage == 'kit-check' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout BEAM
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - name: Install uv
         uses: astral-sh/setup-uv@v4
@@ -36,13 +129,10 @@ jobs:
       - name: Install Harbor
         run: uv tool install harbor==0.20.0 --with websockets
 
-      - name: Install PLE kit
-        run: |
-          git clone --depth 1 https://github.com/google-research/ple.git /tmp/ple
-          cd /tmp/ple && uv sync
+      - name: Clone PLE kit
+        run: git clone --depth 1 https://github.com/google-research/ple.git /tmp/ple
 
-      - name: Kit check
-        if: ${{ github.event.inputs.run_kit_check == 'true' }}
+      - name: Run kit check
         run: |
           cd /tmp/ple
           uv run python -m kit check $GITHUB_WORKSPACE
@@ -50,12 +140,94 @@ jobs:
           MODEL_PROXY_URL: ${{ secrets.MODEL_PROXY_URL }}
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
 
-      - name: Eval (selected tasks)
-        if: ${{ github.event.inputs.run_eval != '' }}
+  # ============================================
+  # Stage 3: Single Task Eval
+  # ============================================
+  eval-single:
+    if: ${{ inputs.stage == 'eval-single' && inputs.task_id != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 390
+    steps:
+      - name: Checkout BEAM
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Install Harbor
+        run: uv tool install harbor==0.20.0 --with websockets
+
+      - name: Clone PLE kit
+        run: git clone --depth 1 https://github.com/google-research/ple.git /tmp/ple
+
+      - name: Run single task
         run: |
           cd /tmp/ple
-          uv run python eval/run.py $GITHUB_WORKSPACE --tasks ${{ github.event.inputs.run_eval }}
+          uv run python eval/run.py $GITHUB_WORKSPACE \
+            --tasks ${{ inputs.task_id }} \
+            --trials ${{ inputs.run_trials }}
         env:
           MODEL_PROXY_URL: ${{ secrets.MODEL_PROXY_URL }}
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          JUDGE_BASE_URL: ${{ secrets.JUDGE_BASE_URL }}
+          JUDGE_API_KEY: ${{ secrets.JUDGE_API_KEY }}
+          JUDGE_MODEL: ${{ secrets.JUDGE_MODEL }}
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-${{ inputs.task_id }}
+          path: |
+            artifacts/
+            /tmp/ple/results.json
+          retention-days: 30
+
+  # ============================================
+  # Stage 4: Shard Eval (multiple tasks)
+  # ============================================
+  eval-shard:
+    if: ${{ inputs.stage == 'eval-shard' && inputs.shard_tasks != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 390
+    steps:
+      - name: Checkout BEAM
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Install Harbor
+        run: uv tool install harbor==0.20.0 --with websockets
+
+      - name: Clone PLE kit
+        run: git clone --depth 1 https://github.com/google-research/ple.git /tmp/ple
+
+      - name: Run shard
+        run: |
+          cd /tmp/ple
+          uv run python eval/run.py $GITHUB_WORKSPACE \
+            --tasks ${{ inputs.shard_tasks }} \
+            --trials ${{ inputs.run_trials }}
+        env:
+          MODEL_PROXY_URL: ${{ secrets.MODEL_PROXY_URL }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          JUDGE_BASE_URL: ${{ secrets.JUDGE_BASE_URL }}
+          JUDGE_API_KEY: ${{ secrets.JUDGE_API_KEY }}
+          JUDGE_MODEL: ${{ secrets.JUDGE_MODEL }}
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-shard-${{ github.run_id }}
+          path: |
+            artifacts/
+            /tmp/ple/results.json
+          retention-days: 30
