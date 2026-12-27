@@ -4,6 +4,10 @@ This file records the official competition instructions and project conventions
 that every agent working on this harness must follow. It supplements (never
 replaces) the official PLE repository at https://github.com/google-research/ple.
 
+## Strategic playbook
+
+Before changing the harness, read `research/BEAM_PLAYBOOK.md`. It holds the full BEAM 1.0 strategy for this competition. `STATUS_AND_NEXT_STEPS.md` remains the source of truth for verified progress, test results, measurements, and blockers.
+
 ## Competition (source of truth)
 
 - Official repo: https://github.com/google-research/ple
