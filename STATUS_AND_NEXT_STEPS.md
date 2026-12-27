@@ -48,8 +48,10 @@ before it reached the container. Those defects are fixed and covered by tests.
        --input-price <USD per 1M input tokens> --output-price <USD per 1M output tokens>
    ```
 
-   Without the two prices, the cost figure is a placeholder. `results.json`
-   has no price field, so you must pass them.
+   The script writes `score_vs_cost.png` only when it has `results.json` with
+   token counts and both prices, and writes `failure_breakdown.png` only when
+   at least one task has a non-ok `kind`. It writes no placeholder figure.
+   `results.json` has no price field, so you must pass the prices.
 
 4. **Fill the `[TBD]` fields** in `writeup/writeup.md` from that run. Do not
    estimate them: the rules void entries with invented data.

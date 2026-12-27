@@ -100,12 +100,12 @@ Budget control is explicit: the loop stops starting new work 240 s before the ta
 
 ## 5. Clarity & Visuals (15 points)
 
-Text and figures target readers without a civil or mechanical background: engineering checks are short, inspectable Python functions with inputs, formula and result, and a utilization ratio where the check has one.
+Text and the figure target readers without a civil or mechanical background: engineering checks are short, inspectable Python functions with inputs, formula and result, and a utilization ratio where the check has one.
 
-1. **Figure 1 — architecture:** `writeup/figures/architecture.svg`
-2. **Figure 2 — score vs cost:** `writeup/figures/score_vs_cost.png` (placeholder: it is not made from a run yet)
-3. **Figure 3 — failure breakdown:** `writeup/figures/failure_breakdown.png` (placeholder: it is not made from a run yet)
-4. **Cover:** `writeup/figures/cover.png`
+1. **Figure 1 — architecture:** `writeup/figures/architecture.svg`. It shows the parts of the harness and the data that moves between them.
+2. **Cover:** `writeup/figures/cover.png`. This is the Media Gallery cover, not a writeup figure.
+
+The writeup has one figure, below the limit of three. We do not show a score-vs-cost figure or a failure-breakdown figure, because both need the dev run and we have not run it. `scripts/gen_figures.py` makes both from `results.json` when a run exists.
 
 ## What is verified and what is not
 
