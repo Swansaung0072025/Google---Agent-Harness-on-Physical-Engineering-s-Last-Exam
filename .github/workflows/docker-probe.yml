@@ -27,7 +27,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: ple-eval-${{ github.ref }}
+  group: ple-eval
   cancel-in-progress: false
 
 env:
@@ -36,12 +36,13 @@ env:
 
 jobs:
   dry-run:
-    if: ${{ inputs.stage == 'dry-run' }}
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 1 }
+        with:
+          fetch-depth: 1
       - name: Validate
         run: |
           echo "Branch: ${{ github.ref_name }}"
@@ -56,7 +57,7 @@ jobs:
           [ -n "${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}" ] && echo "WIF: SET" || echo "WIF: NOT SET"
 
   probe:
-    if: ${{ inputs.stage == 'probe' }}
+    if: github.event.inputs.stage == 'probe'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -68,9 +69,11 @@ jobs:
           docker --version
           docker info || echo "DOCKER_INFO_FAILED"
       - uses: actions/checkout@v4
-        with: { fetch-depth: 1 }
+        with:
+          fetch-depth: 1
       - uses: astral-sh/setup-uv@v4
-        with: { version: "latest" }
+        with:
+          version: "latest"
       - run: uv tool install harbor==0.20.0 --with websockets
       - run: |
           git clone --depth 1 ${{ env.PLE_REPO }} ${{ env.PLE_DIR }}
@@ -86,52 +89,53 @@ jobs:
           retention-days: 30
 
   kit-check:
-    if: ${{ inputs.stage == 'kit-check' }}
+    if: github.event.inputs.stage == 'kit-check'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - name: Check secrets
-        run: |
-          [ -n "${{ secrets.MODEL_PROXY_KEY }}" ] && echo "MODEL_PROXY_KEY: SET" || echo "MODEL_PROXY_KEY: NOT SET (may fail)"
-          [ -n "${{ secrets.GCP_PROJECT_ID }}" ] && echo "GCP_PROJECT_ID: SET" || echo "GCP_PROJECT_ID: NOT SET (may fail)"
       - uses: actions/checkout@v4
-        with: { fetch-depth: 1 }
+        with:
+          fetch-depth: 1
       - uses: astral-sh/setup-uv@v4
       - run: uv tool install harbor==0.20.0 --with websockets
       - run: git clone --depth 1 ${{ env.PLE_REPO }} ${{ env.PLE_DIR }}
       - name: GCP auth
-        if: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
-        uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+        run: |
+          if [ -n "${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}" ]; then
+            echo "WIF provider is set"
+          else
+            echo "WIF not configured, skipping auth"
+          fi
       - name: Start proxy
-        if: ${{ secrets.GCP_PROJECT_ID != '' }}
         run: |
-          cd ${{ env.PLE_DIR }}
-          export VERTEXAI_PROJECT=${{ secrets.GCP_PROJECT_ID }}
-          export MODEL_PROXY_KEY=${{ secrets.MODEL_PROXY_KEY }}
-          kit/model_proxy/start.sh &
-          for i in $(seq 1 30); do
-            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
-            sleep 2
-          done
+          if [ -n "${{ secrets.GCP_PROJECT_ID }}" ]; then
+            cd ${{ env.PLE_DIR }}
+            export VERTEXAI_PROJECT=${{ secrets.GCP_PROJECT_ID }}
+            export MODEL_PROXY_KEY=${{ secrets.MODEL_PROXY_KEY }}
+            kit/model_proxy/start.sh &
+            for i in $(seq 1 30); do
+              curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
+              sleep 2
+            done
+          else
+            echo "GCP_PROJECT_ID not set, skipping proxy"
+          fi
       - name: Proxy health check
-        if: ${{ secrets.GCP_PROJECT_ID != '' }}
         run: |
-          echo "Checking proxy health..."
-          for i in $(seq 1 15); do
-            RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:4000/health 2>/dev/null || echo "000")
-            if [ "$RESPONSE" = "200" ]; then
-              echo "Proxy health: OK (HTTP $RESPONSE)"
-              exit 0
-            fi
-            echo "Attempt $i: HTTP $RESPONSE, retrying..."
-            sleep 2
-          done
-          echo "ERROR: Proxy health check failed after 15 attempts"
-          exit 1
-
+          if [ -n "${{ secrets.GCP_PROJECT_ID }}" ]; then
+            for i in $(seq 1 15); do
+              RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:4000/health 2>/dev/null || echo "000")
+              if [ "$RESPONSE" = "200" ]; then
+                echo "Proxy health: OK"
+                exit 0
+              fi
+              sleep 2
+            done
+            echo "ERROR: Proxy health check failed"
+            exit 1
+          else
+            echo "No proxy to check"
+          fi
       - name: Kit check
         run: |
           cd ${{ env.PLE_DIR }}
@@ -141,7 +145,7 @@ jobs:
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
 
   eval-single:
-    if: ${{ inputs.stage == 'eval-single' && inputs.task_id != '' }}
+    if: github.event.inputs.stage == 'eval-single'
     runs-on: ubuntu-latest
     timeout-minutes: 390
     steps:
@@ -151,42 +155,42 @@ jobs:
           [ -z "${{ secrets.MODEL_PROXY_KEY }}" ] && { echo "ERROR: MODEL_PROXY_KEY missing"; exit 1; }
           echo "Secrets OK"
       - uses: actions/checkout@v4
-        with: { fetch-depth: 1 }
+        with:
+          fetch-depth: 1
       - uses: astral-sh/setup-uv@v4
       - run: uv tool install harbor==0.20.0 --with websockets
       - run: git clone --depth 1 ${{ env.PLE_REPO }} ${{ env.PLE_DIR }}
-      - name: GCP auth
-        if: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
-        uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
       - name: Start proxy
-        if: ${{ secrets.GCP_PROJECT_ID != '' }}
         run: |
-          cd ${{ env.PLE_DIR }}
-          export VERTEXAI_PROJECT=${{ secrets.GCP_PROJECT_ID }}
-          export MODEL_PROXY_KEY=${{ secrets.MODEL_PROXY_KEY }}
-          kit/model_proxy/start.sh &
-          for i in $(seq 1 30); do
-            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
-            sleep 2
-          done
+          if [ -n "${{ secrets.GCP_PROJECT_ID }}" ]; then
+            cd ${{ env.PLE_DIR }}
+            export VERTEXAI_PROJECT=${{ secrets.GCP_PROJECT_ID }}
+            export MODEL_PROXY_KEY=${{ secrets.MODEL_PROXY_KEY }}
+            kit/model_proxy/start.sh &
+            for i in $(seq 1 30); do
+              curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
+              sleep 2
+            done
+          else
+            echo "GCP_PROJECT_ID not set, skipping proxy"
+          fi
       - name: Proxy health check
-        if: ${{ secrets.GCP_PROJECT_ID != '' }}
         run: |
-          for i in $(seq 1 15); do
-            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; exit 0; }
-            sleep 2
-          done
-          echo "ERROR: Proxy not ready"
-          exit 1
-
+          if [ -n "${{ secrets.GCP_PROJECT_ID }}" ]; then
+            for i in $(seq 1 15); do
+              curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; exit 0; }
+              sleep 2
+            done
+            echo "ERROR: Proxy not ready"
+            exit 1
+          else
+            echo "No proxy to check"
+          fi
       - name: Run task
         run: |
           cd ${{ env.PLE_DIR }}
           uv run python eval/run.py $GITHUB_WORKSPACE \
-            --tasks ${{ inputs.task_id }} --trials ${{ inputs.run_trials }}
+            --tasks ${{ github.event.inputs.task_id }} --trials ${{ github.event.inputs.run_trials }}
         env:
           MODEL_PROXY_URL: http://localhost:4000
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
@@ -194,14 +198,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: eval-${{ inputs.task_id }}
+          name: eval-${{ github.event.inputs.task_id }}
           path: |
             artifacts/
             ${{ env.PLE_DIR }}/results.json
           retention-days: 30
 
   eval-shard:
-    if: ${{ inputs.stage == 'eval-shard' && inputs.shard_tasks != '' }}
+    if: github.event.inputs.stage == 'eval-shard'
     runs-on: ubuntu-latest
     timeout-minutes: 390
     steps:
@@ -211,42 +215,42 @@ jobs:
           [ -z "${{ secrets.MODEL_PROXY_KEY }}" ] && { echo "ERROR: MODEL_PROXY_KEY missing"; exit 1; }
           echo "Secrets OK"
       - uses: actions/checkout@v4
-        with: { fetch-depth: 1 }
+        with:
+          fetch-depth: 1
       - uses: astral-sh/setup-uv@v4
       - run: uv tool install harbor==0.20.0 --with websockets
       - run: git clone --depth 1 ${{ env.PLE_REPO }} ${{ env.PLE_DIR }}
-      - name: GCP auth
-        if: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
-        uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
       - name: Start proxy
-        if: ${{ secrets.GCP_PROJECT_ID != '' }}
         run: |
-          cd ${{ env.PLE_DIR }}
-          export VERTEXAI_PROJECT=${{ secrets.GCP_PROJECT_ID }}
-          export MODEL_PROXY_KEY=${{ secrets.MODEL_PROXY_KEY }}
-          kit/model_proxy/start.sh &
-          for i in $(seq 1 30); do
-            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
-            sleep 2
-          done
+          if [ -n "${{ secrets.GCP_PROJECT_ID }}" ]; then
+            cd ${{ env.PLE_DIR }}
+            export VERTEXAI_PROJECT=${{ secrets.GCP_PROJECT_ID }}
+            export MODEL_PROXY_KEY=${{ secrets.MODEL_PROXY_KEY }}
+            kit/model_proxy/start.sh &
+            for i in $(seq 1 30); do
+              curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
+              sleep 2
+            done
+          else
+            echo "GCP_PROJECT_ID not set, skipping proxy"
+          fi
       - name: Proxy health check
-        if: ${{ secrets.GCP_PROJECT_ID != '' }}
         run: |
-          for i in $(seq 1 15); do
-            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; exit 0; }
-            sleep 2
-          done
-          echo "ERROR: Proxy not ready"
-          exit 1
-
+          if [ -n "${{ secrets.GCP_PROJECT_ID }}" ]; then
+            for i in $(seq 1 15); do
+              curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; exit 0; }
+              sleep 2
+            done
+            echo "ERROR: Proxy not ready"
+            exit 1
+          else
+            echo "No proxy to check"
+          fi
       - name: Run shard
         run: |
           cd ${{ env.PLE_DIR }}
           uv run python eval/run.py $GITHUB_WORKSPACE \
-            --tasks ${{ inputs.shard_tasks }} --trials ${{ inputs.run_trials }}
+            --tasks ${{ github.event.inputs.shard_tasks }} --trials ${{ github.event.inputs.run_trials }}
         env:
           MODEL_PROXY_URL: http://localhost:4000
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
