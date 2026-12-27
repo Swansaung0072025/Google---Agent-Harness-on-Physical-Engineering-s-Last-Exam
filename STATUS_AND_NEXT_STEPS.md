@@ -2,9 +2,12 @@
 
 ## Where the entry stands
 
-The harness now runs a complete task. The earlier version could not: its
-WebSocket session never started a protocol reader, and every tool call failed
-before it reached the container. Those defects are fixed and covered by tests.
+The harness now runs a complete task with a scripted model and a local
+directory standing in for the task container. The earlier version could not:
+its WebSocket session never started a protocol reader, and every tool call
+failed before it reached the container. Those defects are fixed and covered by
+tests. No dev-set run has been made yet, so there are no dev scores, token
+totals or failure counts.
 
 | Check | Result |
 |-------|--------|
@@ -13,6 +16,8 @@ before it reached the container. Those defects are fixed and covered by tests.
 | `submission.yaml` model | `google-cloud/claude-opus-5-5` (valid sponsored id) |
 | `artifacts/` | Not generated (needs Docker + HF_TOKEN) |
 | `kit check` / `kit artifacts` | Not run here (needs Docker) |
+| Writeup figures | One: `writeup/figures/architecture.svg`, plus the cover. No result figures until a dev run exists |
+| Dev scores, token totals, failure counts | None yet: they need the dev run |
 
 ## What changed in the harness
 
@@ -23,7 +28,7 @@ before it reached the container. Those defects are fixed and covered by tests.
 - Documents are parsed in memory from bytes read through the protocol (PDF, workbook with named ranges, text, CSV).
 - MCP traffic uses bytes bodies and accepts JSON or server-sent events.
 - Token usage is reported to the evaluator with each successful model call.
-- Deadline handling: wrap-up only starts 240 s before the deadline and never on turn one.
+- Deadline handling: wrap-up starts only when less than 240 s remain and the task budget is above 480 s, so a short task is not forced into wrap-up.
 
 ## Remaining blockers (outside this machine)
 
