@@ -45,6 +45,12 @@ from ple_agent.verification import VerificationEngine
 from ple_agent.document_intelligence import DocumentIntelligence
 from ple_agent.mcp_client import MCPManager
 from ple_agent.proof_carrying import ProofCarryingRecorder
+from ple_agent.checkpoint import CheckpointManager
+from ple_agent.difficulty_scorer import TaskDifficultyScorer
+from ple_agent.evidence_ledger import EvidenceLedger
+from ple_agent.revision_intelligence import RevisionIntelligence
+from ple_agent.knowledge_base import KnowledgeBase
+from ple_agent.verification.safety_gate import SafetyGate
 from ple_agent.checkpoint import CheckpointManager, TaskCheckpoint
 from ple_agent.difficulty_scorer import TaskDifficultyScorer
 from prompts.engineering_prompts import (  # noqa: E402
@@ -102,8 +108,6 @@ class EngineeringOrchestrator:
         self.execution_summary = ""
         self.docs = DocumentIntelligence()
         self.verification = VerificationEngine()
-        self.safety_gate = self.verification.safety_gate if hasattr(self.verification, 'safety_gate') else None
-        from ple_agent.verification.safety_gate import SafetyGate
         self.safety_gate = SafetyGate()
         self.proof = ProofCarryingRecorder(session.task.get("session", "unknown"))
         self.mcp = MCPManager(session)
@@ -111,11 +115,8 @@ class EngineeringOrchestrator:
         self.checkpoint_mgr = CheckpointManager()
         self.difficulty_scorer = TaskDifficultyScorer()
         self.task_id = session.task.get("session", "unknown")
-        from ple_agent.evidence_ledger import EvidenceLedger
-        from ple_agent.revision_intelligence import RevisionIntelligence
         self.evidence_ledger = EvidenceLedger()
         self.revision_intel = RevisionIntelligence()
-        from ple_agent.knowledge_base import KnowledgeBase
         self.knowledge_base = KnowledgeBase()
 
     # ------------------------------------------------------------------ #
@@ -123,17 +124,6 @@ class EngineeringOrchestrator:
     # ------------------------------------------------------------------ #
     async def run(self, instruction: str) -> str:
         """Run the full 8-phase loop and return the final message."""
-        # Score task difficulty for time budget allocation (Task 12).
-        difficulty = self.difficulty_scorer.score(
-            instruction=instruction,
-            file_count=len(self.inventory) if self.inventory else 0,
-            deliverable_count=len(self.understanding.deliverables) if self.understanding else 0,
-            discipline=self.understanding.discipline if self.understanding else "",
-        )
-        await self.session.log(
-            f"Task difficulty: {difficulty.score} (est. {difficulty.estimated_minutes} min)"
-        )
-
         # Check for existing checkpoint (Task 10).
         # Only resume when a real deadline is set (actual task execution,
         # not unit tests or scripted runs without a time limit).
@@ -155,22 +145,29 @@ class EngineeringOrchestrator:
         await self.session.log("Phase 1/8: Task understanding")
         if start_phase <= 1:
             self.understanding = await self._phase1_understand(instruction)
+            # Score task difficulty now that understanding is available (Task 12).
+            difficulty = self.difficulty_scorer.score(
+                instruction=instruction,
+                file_count=len(self.inventory) if self.inventory else 0,
+                deliverable_count=len(self.understanding.deliverables) if self.understanding else 0,
+                discipline=self.understanding.discipline if self.understanding else "",
+            )
+            await self.session.log(
+                f"Task difficulty: {difficulty.score} (est. {difficulty.estimated_minutes} min)"
+            )
             self._save_checkpoint(1, "Task understanding")
 
         await self.session.log("Phase 2/8: Project intelligence")
         if start_phase <= 2:
             self.inventory = await self._phase2_inventory()
-            self._save_checkpoint(2, "Project intelligence")
 
         await self.session.log("Phase 3/8: Evidence extraction")
         if start_phase <= 3:
             self.evidence = await self._phase3_evidence()
-            self._save_checkpoint(3, "Evidence extraction")
 
         await self.session.log("Phase 4/8: Plan generation")
         if start_phase <= 4:
             self.plan = await self._phase4_plan()
-            self._save_checkpoint(4, "Plan generation")
 
         await self.session.log("Phase 5/8: Execution")
         if start_phase <= 5:
@@ -384,7 +381,7 @@ class EngineeringOrchestrator:
                 source_location="full file",
                 extracted_value=snippet[:200],
                 unit="",
-                confidence=0.8,
+                confidence=1.0,
                 revision=None,
                 independently_verified=False,
                 detail=f"extracted via {result.method}",
@@ -811,11 +808,6 @@ class EngineeringOrchestrator:
         if not self.understanding:
             return
         # Deliverable completeness check (Task 7).
-        from ple_agent.verification.deliverables import DeliverableCompletenessChecker
-        checker = DeliverableCompletenessChecker()
-        if self.understanding.deliverables:
-            required = [str(d.get("path") or "") for d in self.understanding.deliverables if d.get("path")]
-            checker.required_paths = required
         for d in self.understanding.deliverables:
             path = str(d.get("path") or "")
             if not path:

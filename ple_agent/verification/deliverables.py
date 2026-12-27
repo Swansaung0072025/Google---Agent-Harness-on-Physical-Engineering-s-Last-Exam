@@ -86,10 +86,10 @@ class DeliverableCompletenessChecker:
         """Extract file paths from a task instruction string."""
         import re
         # Match paths with extensions (e.g., /app/output/report.pdf)
-        pattern = r"(?:^|\s|['\"])(/[\w./-]+\.[a-zA-Z0-9]{1,6})(?:['\"]|$)"
+        pattern = r"(/[\w./-]+\.[a-zA-Z0-9]{1,6})"
         matches = re.findall(pattern, instruction)
         # Also match relative paths with extensions
-        pattern2 = r"(?:^|\s|['\"])([\w./-]+\.[a-zA-Z0-9]{1,6})(?:['\"]|$)"
+        pattern2 = r"(?<!/)([\w-]+/[\w./-]+\.[a-zA-Z0-9]{1,6})"
         matches2 = re.findall(pattern2, instruction)
         all_paths = list(dict.fromkeys(matches + matches2))
         self.required_paths = all_paths

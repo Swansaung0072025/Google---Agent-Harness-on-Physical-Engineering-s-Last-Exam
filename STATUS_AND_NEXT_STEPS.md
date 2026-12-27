@@ -30,6 +30,14 @@ totals or failure counts.
 - Token usage is reported to the evaluator with each successful model call.
 - Deadline handling: wrap-up starts only when less than 240 s remain and the task budget is above 480 s, so a short task is not forced into wrap-up.
 
+## Policy note
+
+The earlier operating rule was "no implementation until Docker, credentials, and
+baseline evidence are available." Commit `d1c0a67` changed this to allow
+unmeasured, locally testable development. The new modules are implemented and
+tested locally but are not competition-validated. `a0fde09` remains the
+pre-expansion checkpoint.
+
 ## Remaining blockers (outside this machine)
 
 1. **Hugging Face dataset access** — request it at
