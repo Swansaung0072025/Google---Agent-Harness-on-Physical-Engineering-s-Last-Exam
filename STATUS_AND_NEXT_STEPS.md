@@ -30,6 +30,37 @@ totals or failure counts.
 - Token usage is reported to the evaluator with each successful model call.
 - Deadline handling: wrap-up starts only when less than 240 s remain and the task budget is above 480 s, so a short task is not forced into wrap-up.
 
+## Official PLE audit results (Dec 27, 2026)
+
+Official repo cloned at /tmp/ple-official (google-research/ple).
+
+### Submission validation
+- submission.yaml: PASSES official spec validation.
+- taskbridge.py: IDENTICAL to official sample.
+- requirements.txt: all 8 package versions exist on PyPI.
+- LICENSE: Apache 2.0 confirmed.
+- All 20+ Python modules import cleanly.
+
+### Environment audit
+- Docker: NOT available. No sudo, no root. Cannot install.
+- HF_TOKEN: NOT set. Dataset is gated (auto). Access requires request + token.
+- MODEL_PROXY_URL/KEY: NOT set. No model credentials.
+- gcloud: NOT configured. No Google Cloud project.
+- Pre-downloaded tasks: NONE found.
+- Harbor: NOT installed (uv tool install harbor==0.20.0 --with websockets).
+
+### What is blocked
+- kit check (requires Docker daemon)
+- eval/run.py (requires Docker + HF_TOKEN + model proxy)
+- Model benchmarking (requires model proxy)
+- Artifact generation (requires eval/run.py)
+
+### What can proceed without external access
+- Code audit against official protocol (done)
+- Research documents (done)
+- Unit tests (58 pass)
+- Smoke test (5/5 pass)
+
 ## Capability status
 
 ### Implemented and integrated into orchestrator
