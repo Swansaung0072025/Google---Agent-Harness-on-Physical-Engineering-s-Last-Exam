@@ -57,6 +57,8 @@ totals or failure counts.
 - Task 10: Checkpoint and resume (phase-skipping removed; module deleted)
 
 ### Awaiting Docker/credentials and real evaluation
+- Smoke test: 5/5 pass (local mock, uv run with websockets + deps)
+- Unit tests: 58 pass (current commit b932e28)
 - Kit check (requires Docker)
 - Dev-set artifacts via eval/run.py (requires Docker + HF_TOKEN)
 - 29 public dev tasks end-to-end
