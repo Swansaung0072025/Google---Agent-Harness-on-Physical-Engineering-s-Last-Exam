@@ -31,12 +31,18 @@ Every conversion goes through `pint`, so an incompatible dimension raises instea
 
 *This table needs the 29 dev tasks, which need `HF_TOKEN` and Docker. It is deliberately left unfilled rather than estimated.*
 
-### Ablations
+### Controls and their failure signal
 
-| Change removed | Dev score before | Dev score after |
-|----------------|------------------|-----------------|
-| Deliverable check + repair rounds | `[TBD]` | `[TBD]` |
-| Deterministic unit-aware calculation | `[TBD]` | `[TBD]` |
+The harness has no switch to turn one control off, so an ablation cannot be run. Instead
+`results.json` records, for every task, which stage failed in the `kind` field. This
+table maps each control to the signal it raises, and gives the count from the dev run.
+
+| Control | Failure signal it raises | Dev tasks with this signal |
+|---------|--------------------------|----------------------------|
+| Deliverable check + repair rounds | `kind = harness` (a required deliverable was still missing after the repair rounds) | `[TBD]` |
+| Deterministic unit-aware calculation | `kind = checks failed` (a graded check disagreed with the answer) | `[TBD]` |
+
+Both counts come from `results.json` (`tasks[].kind`), not from a separate experiment.
 
 ### Ideas that did not work
 
@@ -63,10 +69,16 @@ The loop has 8 phases: understand → inventory → evidence → plan → execut
 
 The model layer reads only `MODEL_BASE_URL`, `MODEL_API_KEY`, `MODEL_NAME`, so the same harness runs on any sponsored model without code change. Nothing in the loop depends on provider-specific features; no streaming is used; tool schemas are plain JSON Schema.
 
-| Model | Dev score | Mean calls | Notes |
-|-------|-----------|------------|-------|
-| `google-cloud/claude-opus-5-5` | `[TBD]` | `[TBD]` | declared in `submission.yaml` |
-| `[second model]` | `[TBD]` | `[TBD]` | |
+| Model | Dev score | Measured tasks | Tasks with `kind = ok` |
+|-------|-----------|----------------|------------------------|
+| `google-cloud/claude-opus-5-5` (declared in `submission.yaml`) | `[TBD]` | `[TBD]` | `[TBD]` |
+
+These three values come from `results.json`: the top-level `score`, the count of
+`tasks[].measured` that is true, and the count of `tasks[].kind` that is `"ok"`.
+
+We ran one model. This writeup makes no score claim for any other model. The
+supporting evidence is the interface itself: a second run needs a different
+`MODEL_NAME` and nothing else. A second model row would cost a second full dev run.
 
 The plumbing fixes in Section 1 help every model equally; reasoning-effort and context size change how many turns a task needs.
 
@@ -74,11 +86,15 @@ The plumbing fixes in Section 1 help every model equally; reasoning-effort and c
 
 | Metric | Value |
 |--------|-------|
-| Mean dev-set score | `[TBD]` |
-| Mean model calls per task | `[TBD]` |
-| Mean input / output tokens per task | `[TBD]` |
-| Mean runtime per task | `[TBD]` |
-| Estimated cost per task | `[TBD]` |
+| Mean dev-set score (`score`) | `[TBD]` |
+| Measured tasks / all dev tasks (`measured`) | `[TBD]` |
+| Tasks with `kind = ok` | `[TBD]` |
+| Mean input / output tokens per task (`tokens.input`, `tokens.output`) | `[TBD]` |
+| Mean runtime per task, seconds (`seconds`) | `[TBD]` |
+| Estimated cost per task (tokens × published prices) | `[TBD]` |
+
+`results.json` does not store a count of model calls, so we do not report one.
+Token counts and runtime are the cost measures the file does give.
 
 Budget control is explicit: the loop stops starting new work 240 s before the task deadline, caps model turns at 60, caps tool calls at 8 per turn and 4 concurrently, and compacts the transcript above 400k characters instead of failing on context overflow. A failed model call backs off and retries; it does not abort the task.
 
