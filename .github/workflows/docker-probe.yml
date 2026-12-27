@@ -4,17 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       stage:
-        description: 'Pipeline stage to run'
+        description: 'Pipeline stage'
         required: true
-        default: 'probe'
+        default: 'dry-run'
         type: choice
-        options:
-          - probe
-          - kit-check
-          - eval-single
-          - eval-shard
+        options: [dry-run, probe, kit-check, eval-single, eval-shard]
       task_id:
-        description: 'Task ID for eval-single (e.g., data-hall-mep-routing)'
+        description: 'Task ID for eval-single'
         required: false
         default: ''
       shard_tasks:
@@ -22,212 +18,209 @@ on:
         required: false
         default: ''
       run_trials:
-        description: 'Number of trials (1 for probe, 3 for final)'
+        description: 'Number of trials'
         required: false
         default: '1'
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   group: ple-eval-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  PLE_REPO: https://github.com/google-research/ple.git
+  PLE_DIR: /tmp/ple
+
 jobs:
-  # ============================================
-  # Stage 1: Environment Probe
-  # ============================================
+  dry-run:
+    if: ${{ inputs.stage == 'dry-run' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 1 }
+      - name: Validate
+        run: |
+          echo "Branch: ${{ github.ref_name }}"
+          echo "Commit: ${{ github.sha }}"
+          for f in submission.yaml serve.py harness.py LICENSE requirements.txt; do
+            test -f $f && echo "$f: OK" || echo "$f: MISSING"
+          done
+          echo "--- Secrets ---"
+          [ -n "${{ secrets.MODEL_PROXY_KEY }}" ] && echo "MODEL_PROXY_KEY: SET" || echo "MODEL_PROXY_KEY: NOT SET"
+          [ -n "${{ secrets.GCP_PROJECT_ID }}" ] && echo "GCP_PROJECT_ID: SET" || echo "GCP_PROJECT_ID: NOT SET"
+          [ -n "${{ secrets.HF_TOKEN }}" ] && echo "HF_TOKEN: SET" || echo "HF_TOKEN: NOT SET"
+          [ -n "${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}" ] && echo "WIF: SET" || echo "WIF: NOT SET"
+
   probe:
     if: ${{ inputs.stage == 'probe' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Measure runner resources
+      - name: Resources
         run: |
-          echo "=== Runner Info ==="
-          echo "OS: $(uname -a)"
-          echo "Arch: $(uname -m)"
           echo "CPUs: $(nproc)"
-          echo "Memory: $(free -m | awk '/^Mem:/{print $2}') MB"
-          echo "Disk total: $(df -m / | awk 'NR==2{print $2}') MB"
-          echo "Disk available: $(df -m / | awk 'NR==2{print $4}') MB"
-          echo "Python: $(python3 --version)"
-          echo "=== Docker ==="
+          echo "RAM: $(free -m | awk '/^Mem:/{print $2}') MB"
+          echo "Disk: $(df -m / | awk 'NR==2{print $4}') MB free"
           docker --version
           docker info || echo "DOCKER_INFO_FAILED"
-          echo "=== Docker disk usage ==="
-          docker system df 2>/dev/null || echo "no docker df"
-
-      - name: Checkout BEAM
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
-        with:
-          version: "latest"
-
-      - name: Install Harbor
-        run: |
-          uv tool install harbor==0.20.0 --with websockets
-          harbor --version
-          python3 -c "import websockets; print('websockets', websockets.__version__)"
-
-      - name: Clone PLE kit
-        run: |
-          git clone --depth 1 https://github.com/google-research/ple.git /tmp/ple
-          cd /tmp/ple && uv sync --quiet
-
-      - name: Verify kit import
-        run: |
-          cd /tmp/ple
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 1 }
+      - uses: astral-sh/setup-uv@v4
+        with: { version: "latest" }
+      - run: uv tool install harbor==0.20.0 --with websockets
+      - run: |
+          git clone --depth 1 ${{ env.PLE_REPO }} ${{ env.PLE_DIR }}
+          cd ${{ env.PLE_DIR }} && uv sync --quiet
+      - run: |
+          cd ${{ env.PLE_DIR }}
           uv run python -c "import kit; print('kit OK')"
-          uv run python -m kit models | head -5
-
-      - name: Run environment check script
-        run: python3 scripts/check_environment.py
-
-      - name: Save probe results
-        run: |
-          mkdir -p probe-results
-          {
-            echo "timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "cpus=$(nproc)"
-            echo "mem_mb=$(free -m | awk '/^Mem:/{print $2}')"
-            echo "disk_avail_mb=$(df -m / | awk 'NR==2{print $4}')"
-            echo "docker_version=$(docker --version)"
-            echo "python_version=$(python3 --version)"
-            echo "uv_version=$(uv --version)"
-            echo "harbor_version=$(harbor --version 2>&1 | head -1)"
-          } > probe-results/probe.txt
-          cat probe-results/probe.txt
-
-      - name: Upload probe results
-        uses: actions/upload-artifact@v4
+      - run: python3 scripts/check_environment.py
+      - uses: actions/upload-artifact@v4
         with:
           name: probe-results
           path: probe-results/
           retention-days: 30
 
-  # ============================================
-  # Stage 2: Kit Check (spec + build + model)
-  # ============================================
   kit-check:
     if: ${{ inputs.stage == 'kit-check' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - name: Checkout BEAM
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
-
-      - name: Install Harbor
-        run: uv tool install harbor==0.20.0 --with websockets
-
-      - name: Clone PLE kit
-        run: git clone --depth 1 https://github.com/google-research/ple.git /tmp/ple
-
-      - name: Run kit check
+      - name: Check secrets
         run: |
-          cd /tmp/ple
+          for s in MODEL_PROXY_KEY GCP_PROJECT_ID; do
+            [ -n "${{ secrets[$s] }}" ] && echo "$s: SET" || echo "$s: NOT SET (may fail)"
+          done
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 1 }
+      - uses: astral-sh/setup-uv@v4
+      - run: uv tool install harbor==0.20.0 --with websockets
+      - run: git clone --depth 1 ${{ env.PLE_REPO }} ${{ env.PLE_DIR }}
+      - name: GCP auth
+        if: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - name: Start proxy
+        if: ${{ secrets.GCP_PROJECT_ID != '' }}
+        run: |
+          cd ${{ env.PLE_DIR }}
+          export VERTEXAI_PROJECT=${{ secrets.GCP_PROJECT_ID }}
+          export MODEL_PROXY_KEY=${{ secrets.MODEL_PROXY_KEY }}
+          kit/model_proxy/start.sh &
+          for i in $(seq 1 30); do
+            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
+            sleep 2
+          done
+      - name: Kit check
+        run: |
+          cd ${{ env.PLE_DIR }}
           uv run python -m kit check $GITHUB_WORKSPACE
         env:
-          MODEL_PROXY_URL: ${{ secrets.MODEL_PROXY_URL }}
+          MODEL_PROXY_URL: http://localhost:4000
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
 
-  # ============================================
-  # Stage 3: Single Task Eval
-  # ============================================
   eval-single:
     if: ${{ inputs.stage == 'eval-single' && inputs.task_id != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 390
     steps:
-      - name: Checkout BEAM
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
-
-      - name: Install Harbor
-        run: uv tool install harbor==0.20.0 --with websockets
-
-      - name: Clone PLE kit
-        run: git clone --depth 1 https://github.com/google-research/ple.git /tmp/ple
-
-      - name: Run single task
+      - name: Check secrets
         run: |
-          cd /tmp/ple
+          [ -z "${{ secrets.HF_TOKEN }}" ] && { echo "ERROR: HF_TOKEN missing"; exit 1; }
+          [ -z "${{ secrets.MODEL_PROXY_KEY }}" ] && { echo "ERROR: MODEL_PROXY_KEY missing"; exit 1; }
+          echo "Secrets OK"
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 1 }
+      - uses: astral-sh/setup-uv@v4
+      - run: uv tool install harbor==0.20.0 --with websockets
+      - run: git clone --depth 1 ${{ env.PLE_REPO }} ${{ env.PLE_DIR }}
+      - name: GCP auth
+        if: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - name: Start proxy
+        if: ${{ secrets.GCP_PROJECT_ID != '' }}
+        run: |
+          cd ${{ env.PLE_DIR }}
+          export VERTEXAI_PROJECT=${{ secrets.GCP_PROJECT_ID }}
+          export MODEL_PROXY_KEY=${{ secrets.MODEL_PROXY_KEY }}
+          kit/model_proxy/start.sh &
+          for i in $(seq 1 30); do
+            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
+            sleep 2
+          done
+      - name: Run task
+        run: |
+          cd ${{ env.PLE_DIR }}
           uv run python eval/run.py $GITHUB_WORKSPACE \
-            --tasks ${{ inputs.task_id }} \
-            --trials ${{ inputs.run_trials }}
+            --tasks ${{ inputs.task_id }} --trials ${{ inputs.run_trials }}
         env:
-          MODEL_PROXY_URL: ${{ secrets.MODEL_PROXY_URL }}
+          MODEL_PROXY_URL: http://localhost:4000
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          JUDGE_BASE_URL: ${{ secrets.JUDGE_BASE_URL }}
-          JUDGE_API_KEY: ${{ secrets.JUDGE_API_KEY }}
-          JUDGE_MODEL: ${{ secrets.JUDGE_MODEL }}
-
-      - name: Upload results
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
         with:
           name: eval-${{ inputs.task_id }}
           path: |
             artifacts/
-            /tmp/ple/results.json
+            ${{ env.PLE_DIR }}/results.json
           retention-days: 30
 
-  # ============================================
-  # Stage 4: Shard Eval (multiple tasks)
-  # ============================================
   eval-shard:
     if: ${{ inputs.stage == 'eval-shard' && inputs.shard_tasks != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 390
     steps:
-      - name: Checkout BEAM
-        uses: actions/checkout@v4
+      - name: Check secrets
+        run: |
+          [ -z "${{ secrets.HF_TOKEN }}" ] && { echo "ERROR: HF_TOKEN missing"; exit 1; }
+          [ -z "${{ secrets.MODEL_PROXY_KEY }}" ] && { echo "ERROR: MODEL_PROXY_KEY missing"; exit 1; }
+          echo "Secrets OK"
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 1 }
+      - uses: astral-sh/setup-uv@v4
+      - run: uv tool install harbor==0.20.0 --with websockets
+      - run: git clone --depth 1 ${{ env.PLE_REPO }} ${{ env.PLE_DIR }}
+      - name: GCP auth
+        if: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+        uses: google-github-actions/auth@v2
         with:
-          fetch-depth: 1
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
-
-      - name: Install Harbor
-        run: uv tool install harbor==0.20.0 --with websockets
-
-      - name: Clone PLE kit
-        run: git clone --depth 1 https://github.com/google-research/ple.git /tmp/ple
-
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - name: Start proxy
+        if: ${{ secrets.GCP_PROJECT_ID != '' }}
+        run: |
+          cd ${{ env.PLE_DIR }}
+          export VERTEXAI_PROJECT=${{ secrets.GCP_PROJECT_ID }}
+          export MODEL_PROXY_KEY=${{ secrets.MODEL_PROXY_KEY }}
+          kit/model_proxy/start.sh &
+          for i in $(seq 1 30); do
+            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
+            sleep 2
+          done
       - name: Run shard
         run: |
-          cd /tmp/ple
+          cd ${{ env.PLE_DIR }}
           uv run python eval/run.py $GITHUB_WORKSPACE \
-            --tasks ${{ inputs.shard_tasks }} \
-            --trials ${{ inputs.run_trials }}
+            --tasks ${{ inputs.shard_tasks }} --trials ${{ inputs.run_trials }}
         env:
-          MODEL_PROXY_URL: ${{ secrets.MODEL_PROXY_URL }}
+          MODEL_PROXY_URL: http://localhost:4000
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          JUDGE_BASE_URL: ${{ secrets.JUDGE_BASE_URL }}
-          JUDGE_API_KEY: ${{ secrets.JUDGE_API_KEY }}
-          JUDGE_MODEL: ${{ secrets.JUDGE_MODEL }}
-
-      - name: Upload results
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
         with:
           name: eval-shard-${{ github.run_id }}
           path: |
             artifacts/
-            /tmp/ple/results.json
+            ${{ env.PLE_DIR }}/results.json
           retention-days: 30
