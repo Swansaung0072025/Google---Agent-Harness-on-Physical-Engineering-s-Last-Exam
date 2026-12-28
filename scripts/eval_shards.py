@@ -1,7 +1,9 @@
 """Define evaluation shards for the 29 PLE dev tasks.
 
-Each shard is a small group of tasks that can run in one GitHub Actions job.
-Tasks are grouped by discipline and resource demand.
+Each shard is the task list for one GitHub Actions job. A shard holds one task,
+because the official dev set gives every task `time_limit_min: 360` and the
+`eval-shard` job stops after 390 minutes. Two tasks in one shard could run to
+720 minutes and lose both results when the job is canceled.
 
 Usage:
     python scripts/eval_shards.py          # print shard commands
@@ -44,47 +46,20 @@ TASKS = [
     ("lv-cable-sizing", "Electrical", "checks-judge"),
 ]
 
-# Shards: 1-2 tasks each to fit in 6-hour limit and runner resources
-SHARDS = [
-    # Shard 0: mechanical checks (no judge)
-    ["data-hall-mep-routing", "data-hall-mep-routing-offset"],
-    # Shard 1: mechanical checks 2
-    ["heat-rejection-life-cycle-cost", "cooling-water-flush-plan"],
-    # Shard 2: mechanical rubric
-    ["fire-test-validation-memo", "fire-solve-convergence"],
-    # Shard 3: mechanical rubric 2
-    ["les-mesh-resolution"],
-    # Shard 4: structural checks-judge
-    ["eor-review-corrections"],
-    # Shard 5: civil checks-judge
-    ["foundation-strategy"],
-    # Shard 6: civil rubric
-    ["landscape-sheet-revision", "data-center-site-model"],
-    # Shard 7: civil rubric 2
-    ["engineers-estimate-check", "footing-settlement-verification"],
-    # Shard 8: electrical rubric
-    ["solar-supplemental-review", "solar-witness-test-package"],
-    # Shard 9: civil checks
-    ["frame-extension-method"],
-    # Shard 10: electrical checks
-    ["mv-conveyance-study", "data-hall-device-takeoff"],
-    # Shard 11: electrical checks 2
-    ["division-26-specifications"],
-    # Shard 12: structural checks
-    ["wind-diaphragm-shear", "seismic-diaphragm-shear"],
-    # Shard 13: structural checks 2
-    ["roof-deck-design"],
-    # Shard 14: civil rubric 3
-    ["fill-compaction-acceptance", "shoring-design-verification"],
-    # Shard 15: civil rubric 4
-    ["emergency-spillway-check"],
-    # Shard 16: electrical rubric 2
-    ["pre-application-capacity-response", "permission-to-operate-memo"],
-    # Shard 17: electrical rubric 3
-    ["backfeed-energization-reply"],
-    # Shard 18: electrical checks-judge
-    ["lv-cable-sizing"],
-]
+# Every task in the official eval/dev_set.yaml has `time_limit_min: 360`.
+TASK_TIME_LIMIT_MIN = 360
+
+# The `eval-shard` job in .github/workflows/docker-probe.yml sets
+# `timeout-minutes: 390`. The test file checks these two stay in step.
+SHARD_JOB_LIMIT_MIN = 390
+
+# One task per shard, so a shard cannot outlast the job limit.
+SHARDS = [[task] for task, _, _ in TASKS]
+
+
+def shard_minutes(shard):
+    """Worst-case runtime of one shard, in minutes, from the task time limit."""
+    return TASK_TIME_LIMIT_MIN * len(shard)
 
 
 def main():
@@ -95,7 +70,7 @@ def main():
     print("=== Evaluation Shards ===\n")
     for i, shard in enumerate(SHARDS):
         tasks_str = ",".join(shard)
-        print(f"Shard {i}: {len(shard)} task(s)")
+        print(f"Shard {i}: {len(shard)} task(s), up to {shard_minutes(shard)} min")
         for t in shard:
             domain = next((d for tid, d, g in TASKS if tid == t), "?")
             grading = next((g for tid, d, g in TASKS if tid == t), "?")
@@ -106,6 +81,12 @@ def main():
     print(f"Total shards: {len(SHARDS)}")
     print(f"Total tasks: {sum(len(s) for s in SHARDS)}")
     print(f"Unique tasks: {len(set(t for s in SHARDS for t in s))}")
+    print(f"Job limit: {SHARD_JOB_LIMIT_MIN} min")
+    over = [i for i, s in enumerate(SHARDS) if shard_minutes(s) > SHARD_JOB_LIMIT_MIN]
+    if over:
+        print(f"ERROR: shards over the job limit: {over}")
+        sys.exit(1)
+    print("Every shard fits the job limit: PASSED")
 
 
 if __name__ == "__main__":
