@@ -37,9 +37,9 @@ class Telemetry:
     start_time: float = field(default_factory=time.monotonic)
 
     def record_call(self, record: CallRecord) -> None:
+        # A failed final call is not a retry. Retries are counted by the model
+        # client when it actually retries; counting failures here double-counts.
         self.calls.append(record)
-        if not record.ok:
-            self.retries += 1
 
     def record_failure(self, category: str, detail: str) -> None:
         self.failures.append(
