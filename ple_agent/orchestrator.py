@@ -925,12 +925,13 @@ class EngineeringOrchestrator:
                     severity="high",
                 )
             for r in v.constraints.records:
-                if getattr(r, "status", "") != "Pass":
+                status = getattr(r, "status", "")
+                if status in ("Fail", "Blocked by missing information"):
                     self.failure_taxonomy.classify(
                         task_id=self.task_id,
                         category="incomplete_verification",
-                        detail=f"constraint not verified: {getattr(r, 'requirement_id', '?')}",
-                        severity="medium",
+                        detail=f"constraint {status.lower()}: {getattr(r, 'requirement_id', '?')}",
+                        severity="high" if status == "Fail" else "medium",
                     )
             _sg = self.safety_gate.evaluate()
             if not _sg.passed:
