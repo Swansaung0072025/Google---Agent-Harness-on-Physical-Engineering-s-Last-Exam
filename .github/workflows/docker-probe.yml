@@ -27,7 +27,7 @@ on:
         required: false
         default: ''
       run_trials:
-        description: 'Number of trials'
+        description: 'Tasks run at once (concurrency)'
         required: false
         default: '1'
 
@@ -390,15 +390,43 @@ jobs:
         run: |
           cd ${{ env.PLE_DIR }}
           export MODEL_PROXY_URL=http://localhost:4000
+          # --out must lie outside the submission dir, so put the run in
+          # RUNNER_TEMP. eval/run.py still exports deliverables to
+          # $GITHUB_WORKSPACE/artifacts unless --no-export is passed.
           uv run python eval/run.py "$GITHUB_WORKSPACE" \
-            --tasks "$TASK_ID" --trials "$RUN_TRIALS"
+            --tasks "$TASK_ID" --trials "$RUN_TRIALS" \
+            --out "$RUNNER_TEMP/ple-run"
+      - name: Verify run outputs
+        if: always()
+        run: |
+          MISSING=0
+          if [ -f "$RUNNER_TEMP/ple-run/results.json" ]; then
+            echo "results.json: PRESENT"
+          else
+            echo "ERROR: eval/run.py wrote no results.json at $RUNNER_TEMP/ple-run/results.json"
+            MISSING=1
+          fi
+          ARTIFACT_FILES=0
+          if [ -d artifacts ]; then
+            ARTIFACT_FILES=$(find artifacts -type f | wc -l)
+          fi
+          if [ "$ARTIFACT_FILES" -eq 0 ]; then
+            echo "ERROR: artifacts/ is missing or empty; the run produced no deliverables"
+            MISSING=1
+          else
+            echo "artifacts/: $ARTIFACT_FILES file(s)"
+          fi
+          if [ "$MISSING" = "1" ]; then
+            echo "Run failed to produce graded output; not uploading an empty result."
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: eval-${{ github.event.inputs.task_id }}
           path: |
             artifacts/
-            ${{ env.PLE_DIR }}/results.json
+            ${{ runner.temp }}/ple-run/results.json
           retention-days: 30
 
   eval-shard:
@@ -492,14 +520,39 @@ jobs:
           cd ${{ env.PLE_DIR }}
           export MODEL_PROXY_URL=http://localhost:4000
           uv run python eval/run.py "$GITHUB_WORKSPACE" \
-            --tasks "$SHARD_TASKS" --trials "$RUN_TRIALS"
+            --tasks "$SHARD_TASKS" --trials "$RUN_TRIALS" \
+            --out "$RUNNER_TEMP/ple-run"
+      - name: Verify run outputs
+        if: always()
+        run: |
+          MISSING=0
+          if [ -f "$RUNNER_TEMP/ple-run/results.json" ]; then
+            echo "results.json: PRESENT"
+          else
+            echo "ERROR: eval/run.py wrote no results.json at $RUNNER_TEMP/ple-run/results.json"
+            MISSING=1
+          fi
+          ARTIFACT_FILES=0
+          if [ -d artifacts ]; then
+            ARTIFACT_FILES=$(find artifacts -type f | wc -l)
+          fi
+          if [ "$ARTIFACT_FILES" -eq 0 ]; then
+            echo "ERROR: artifacts/ is missing or empty; the run produced no deliverables"
+            MISSING=1
+          else
+            echo "artifacts/: $ARTIFACT_FILES file(s)"
+          fi
+          if [ "$MISSING" = "1" ]; then
+            echo "Run failed to produce graded output; not uploading an empty result."
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: eval-shard-${{ github.run_id }}
           path: |
             artifacts/
-            ${{ env.PLE_DIR }}/results.json
+            ${{ runner.temp }}/ple-run/results.json
           retention-days: 30
 
   # ---------------------------------------------------------------------------
