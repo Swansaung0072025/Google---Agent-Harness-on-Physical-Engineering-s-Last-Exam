@@ -48,6 +48,8 @@ from ple_agent.proof_carrying import ProofCarryingRecorder
 from ple_agent.difficulty_scorer import TaskDifficultyScorer
 from ple_agent.evidence_ledger import EvidenceLedger
 from ple_agent.revision_intelligence import RevisionIntelligence
+from ple_agent.failure_taxonomy import FailureTaxonomy
+from ple_agent.generalization_test import GeneralizationTester
 from ple_agent.knowledge_base import KnowledgeBase
 from ple_agent.verification.safety_gate import SafetyGate
 from prompts.engineering_prompts import (  # noqa: E402
@@ -113,6 +115,8 @@ class EngineeringOrchestrator:
         self.task_id = session.task.get("session", "unknown")
         self.evidence_ledger = EvidenceLedger()
         self.revision_intel = RevisionIntelligence()
+        self.failure_taxonomy = FailureTaxonomy()
+        self.generalization_tester = GeneralizationTester()
         self.knowledge_base = KnowledgeBase()
 
     # ------------------------------------------------------------------ #
@@ -160,6 +164,8 @@ class EngineeringOrchestrator:
         except Exception:
             pass
         await self.session.log(f"Telemetry: {self.telemetry.summary()}")
+        await self.session.log(f"Failure taxonomy: {self.failure_taxonomy.summary()}")
+        await self.session.log(f"Revision intelligence: {self.revision_intel.summary()}")
         return final
 
     # ------------------------------------------------------------------ #
@@ -328,6 +334,25 @@ class EngineeringOrchestrator:
             await self.session.log(
                 f"Extracted {entry['rel']} ({result.method}, {len(result.text)} chars)"
             )
+
+        # Register document revisions for revision intelligence (Task 14).
+        try:
+            import re as _re
+            m = _re.search(
+                r"(?:rev|revision|v)\s*[-_]?\s*([A-Za-z0-9.]+)",
+                entry["rel"], _re.IGNORECASE,
+            )
+            if m:
+                label = m.group(1)
+                self.revision_intel.register_revision(
+                    file_path=entry["path"],
+                    revision_label=label,
+                    is_latest=("latest" in entry["rel"].lower()
+                               or "final" in entry["rel"].lower()),
+                )
+        except Exception:  # noqa: BLE001
+            pass
+
         return evidence
 
     async def _read_bytes(self, path: str) -> bytes | None:
@@ -890,11 +915,41 @@ class EngineeringOrchestrator:
             f"({len(sg_result.mandatory_failures)} mandatory failures)"
         )
 
+        # Classify failures for the priority-fix list (Task 3).
+        try:
+            for p in self.missing_deliverables:
+                self.failure_taxonomy.classify(
+                    task_id=self.task_id,
+                    category="missing_deliverable",
+                    detail=f"required deliverable not created: {p}",
+                    severity="high",
+                )
+            for r in v.constraints.records:
+                if getattr(r, "status", "") != "Pass":
+                    self.failure_taxonomy.classify(
+                        task_id=self.task_id,
+                        category="incomplete_verification",
+                        detail=f"constraint not verified: {getattr(r, 'requirement_id', '?')}",
+                        severity="medium",
+                    )
+            _sg = self.safety_gate.evaluate()
+            if not _sg.passed:
+                for f in _sg.mandatory_failures:
+                    self.failure_taxonomy.classify(
+                        task_id=self.task_id,
+                        category="safety_violation",
+                        detail=str(f),
+                        severity="critical",
+                    )
+        except Exception:  # noqa: BLE001
+            pass
+
         await self.session.log(
             f"Verification: numerical={v.numerical.summary()['pass_rate']}, "
             f"constraints={v.constraints.summary()['pass_rate']}, "
             f"deliverables={v.deliverables.summary()['pass_rate']}"
         )
+        await self.session.log(f"Failure taxonomy: {self.failure_taxonomy.summary()}")
 
     # ------------------------------------------------------------------ #
     # Phase 8 — Finalization

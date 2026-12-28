@@ -30,8 +30,14 @@ def load_model_config() -> ModelConfig:
     from MODEL_PROXY_URL / MODEL_PROXY_KEY.
     """
     name = os.environ.get("MODEL_NAME", "unknown")
-    base_url = os.environ.get("MODEL_BASE_URL") or os.environ.get("OPENAI_BASE_URL")
-    api_key = os.environ.get("MODEL_API_KEY") or os.environ.get("OPENAI_API_KEY")
+    base_url = (os.environ.get("MODEL_BASE_URL")
+               or os.environ.get("OPENAI_BASE_URL")
+               or os.environ.get("ANTHROPIC_BASE_URL")
+               or os.environ.get("GOOGLE_GEMINI_BASE_URL"))
+    api_key = (os.environ.get("MODEL_API_KEY")
+              or os.environ.get("OPENAI_API_KEY")
+              or os.environ.get("ANTHROPIC_API_KEY")
+              or os.environ.get("GEMINI_API_KEY"))
 
     effort = os.environ.get("REASONING_EFFORT", "high")
     max_tokens = int(os.environ.get("MAX_OUTPUT_TOKENS", "32000"))
