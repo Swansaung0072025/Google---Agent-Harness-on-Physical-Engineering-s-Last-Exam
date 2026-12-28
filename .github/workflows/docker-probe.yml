@@ -441,6 +441,9 @@ jobs:
             echo "Run failed to produce graded output; not uploading an empty result."
             exit 1
           fi
+      # The third path keeps the agent log folder (serve.log,
+      # ple-engineering-agent.txt). Those lines are neither in the job log nor
+      # in results.json. warn keeps the upload green when the folder is absent.
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -448,6 +451,8 @@ jobs:
           path: |
             artifacts/
             ${{ runner.temp }}/ple-run/results.json
+            ${{ runner.temp }}/ple-run/attempt*/jobs/dev/*/agent/
+          if-no-files-found: warn
           retention-days: 30
 
   eval-shard:
@@ -573,6 +578,9 @@ jobs:
             echo "Run failed to produce graded output; not uploading an empty result."
             exit 1
           fi
+      # The third path keeps the agent log folder (serve.log,
+      # ple-engineering-agent.txt). Those lines are neither in the job log nor
+      # in results.json. warn keeps the upload green when the folder is absent.
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -580,6 +588,8 @@ jobs:
           path: |
             artifacts/
             ${{ runner.temp }}/ple-run/results.json
+            ${{ runner.temp }}/ple-run/attempt*/jobs/dev/*/agent/
+          if-no-files-found: warn
           retention-days: 30
 
   # ---------------------------------------------------------------------------
