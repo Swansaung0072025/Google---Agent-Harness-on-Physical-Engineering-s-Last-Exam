@@ -243,7 +243,7 @@ class EngineeringOrchestrator:
         except taskbridge.Cancelled:
             raise
         except Exception as exc:  # noqa: BLE001
-            log.warning("File discovery failed: %s", exc)
+            log.warning("File discovery failed: %s", type(exc).__name__)
             self.telemetry.record_failure("tool", f"file discovery: {type(exc).__name__}")
 
         await self.session.log(f"Project inventory: {len(files)} file(s) under {self.workdir}")
@@ -254,7 +254,7 @@ class EngineeringOrchestrator:
         except taskbridge.Cancelled:
             raise
         except Exception as exc:  # noqa: BLE001
-            log.warning("MCP discovery failed: %s", exc)
+            log.warning("MCP discovery failed: %s", type(exc).__name__)
             self.telemetry.record_failure("http", f"mcp discovery: {type(exc).__name__}")
         if self.mcp.clients:
             mcp_summary = ", ".join(
@@ -337,7 +337,7 @@ class EngineeringOrchestrator:
         except taskbridge.Cancelled:
             raise
         except Exception as exc:  # noqa: BLE001
-            log.info("read_result failed for %s: %s", path, exc)
+            log.info("read_result failed: %s", type(exc).__name__)
             return None
         self.telemetry.read_file_calls += 1
         if not res.get("ok") or res.get("truncated"):
@@ -564,8 +564,11 @@ class EngineeringOrchestrator:
         except (json.JSONDecodeError, TypeError):
             return f"error: arguments for {name} are not valid JSON"
 
-        log.info("Tool call: %s %s", name, str(args)[:200])
-        await self.session.log(f"{name} {str(args)[:200]}")
+        # Log the tool name and argument size only. Container stderr may be
+        # captured with the run, so never write task text or file content here.
+        args_chars = len(json.dumps(args, default=str))
+        log.info("Tool call: %s (%d arg chars)", name, args_chars)
+        await self.session.log(f"{name} ({args_chars} arg chars)")
         start = time.monotonic()
         ok = False
         try:
