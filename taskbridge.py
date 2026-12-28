@@ -80,6 +80,24 @@ class TaskError(Exception):
   """Raised when the evaluator returns `ok: false` or a request is invalid."""
 
 
+# The eval jobs set this to the time a job can give one task. It lowers the
+# evaluator budget, so the agent wraps up and sends its result before the job
+# is canceled. Unset means the evaluator budget is used as given.
+AGENT_BUDGET_ENV = "PLE_AGENT_TIME_BUDGET_SEC"
+
+
+def _env_budget_cap() -> float | None:
+  """Returns the agent budget cap from the environment, or `None`."""
+  raw = os.environ.get(AGENT_BUDGET_ENV, "").strip()
+  if not raw:
+    return None
+  try:
+    value = float(raw)
+  except ValueError:
+    return None
+  return value if value > 0 else None
+
+
 class Session:
   """One task session; requests may run concurrently and await their results."""
 
@@ -96,6 +114,9 @@ class Session:
         else []
     )
     budget = self.limits.get("agent_timeout_sec")
+    cap = _env_budget_cap()
+    if cap is not None and isinstance(budget, (int, float)) and budget > 0:
+      budget = min(budget, cap)
     self.deadline = (
         time.monotonic() + budget
         if isinstance(budget, (int, float)) and budget > 0

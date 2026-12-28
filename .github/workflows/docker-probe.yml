@@ -318,7 +318,9 @@ jobs:
   eval-single:
     if: github.event.inputs.stage == 'eval-single'
     runs-on: ubuntu-latest
-    timeout-minutes: 390
+    # GitHub stops one hosted job at 360 min. 340 leaves 20 min for setup, the
+    # same value as SHARD_JOB_LIMIT_MIN in scripts/eval_shards.py.
+    timeout-minutes: 340
     steps:
       - name: Check required credentials
         env:
@@ -402,6 +404,10 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           TASK_ID: ${{ github.event.inputs.task_id }}
           RUN_TRIALS: ${{ github.event.inputs.run_trials }}
+          # 320 min = 340 min job timeout less 20 min setup. taskbridge.Session
+          # lowers the agent budget to this, so the run ends before the job is
+          # canceled. Same value as TASK_BUDGET_MIN in scripts/eval_shards.py.
+          PLE_AGENT_TIME_BUDGET_SEC: "19200"
         run: |
           cd ${{ env.PLE_DIR }}
           export MODEL_PROXY_URL=http://localhost:4000
@@ -447,7 +453,9 @@ jobs:
   eval-shard:
     if: github.event.inputs.stage == 'eval-shard'
     runs-on: ubuntu-latest
-    timeout-minutes: 390
+    # GitHub stops one hosted job at 360 min. 340 leaves 20 min for setup, the
+    # same value as SHARD_JOB_LIMIT_MIN in scripts/eval_shards.py.
+    timeout-minutes: 340
     steps:
       - name: Check required credentials
         env:
@@ -531,6 +539,10 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           SHARD_TASKS: ${{ github.event.inputs.shard_tasks }}
           RUN_TRIALS: ${{ github.event.inputs.run_trials }}
+          # 320 min = 340 min job timeout less 20 min setup. taskbridge.Session
+          # lowers the agent budget to this, so the run ends before the job is
+          # canceled. Same value as TASK_BUDGET_MIN in scripts/eval_shards.py.
+          PLE_AGENT_TIME_BUDGET_SEC: "19200"
         run: |
           cd ${{ env.PLE_DIR }}
           export MODEL_PROXY_URL=http://localhost:4000
