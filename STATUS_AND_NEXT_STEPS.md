@@ -11,7 +11,7 @@ totals or failure counts.
 
 | Check | Result |
 |-------|--------|
-| `pytest tests/` | 58 passed |
+| `pytest tests/` | 61 passed |
 | `python scripts/smoke_local.py` (real server + fake evaluator) | PASS: done frame, deliverable written by the tool loop, logs and usage frames |
 | `submission.yaml` model | `google-cloud/claude-opus-5-5` (valid sponsored id) |
 | `artifacts/` | Not generated (needs Docker + HF_TOKEN) |
@@ -58,7 +58,7 @@ Official repo cloned at /tmp/ple-official (google-research/ple).
 ### What can proceed without external access
 - Code audit against official protocol (done)
 - Research documents (done)
-- Unit tests (58 pass)
+- Unit tests (61 pass)
 - Smoke test (5/5 pass)
 
 ## Capability status
@@ -89,7 +89,7 @@ Official repo cloned at /tmp/ple-official (google-research/ple).
 
 ### Awaiting Docker/credentials and real evaluation
 - Smoke test: 5/5 pass (local mock, uv run with websockets + deps)
-- Unit tests: 58 pass (current commit b932e28)
+- Unit tests: 61 pass (current commit b932e28)
 - Kit check (requires Docker)
 - Dev-set artifacts via eval/run.py (requires Docker + HF_TOKEN)
 - 29 public dev tasks end-to-end

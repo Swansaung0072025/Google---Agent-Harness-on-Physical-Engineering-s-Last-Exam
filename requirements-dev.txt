@@ -2,3 +2,6 @@
 # installs requirements.txt only). Needed for the writeup figure script.
 -r requirements.txt
 matplotlib==3.11.2
+# Needed by scripts/check_artifact_coverage.py and its test (the official
+# eval/dev_set.yaml is YAML).
+pyyaml>=6.0

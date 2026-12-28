@@ -8,7 +8,7 @@
 
 ## Headline finding
 
-In our own work, the failures that zeroed tasks were not reasoning failures. They were *plumbing* failures: the loop never ran the tool, the file was never written, the number was never recomputed, or the run ended before the deliverable existed. Our harness makes each of those failure modes impossible to hide, and it can be checked locally: 58 tests plus a WebSocket smoke test that runs a full task through the real server and checks that a deliverable was written by the tool loop.
+In our own work, the failures that zeroed tasks were not reasoning failures. They were *plumbing* failures: the loop never ran the tool, the file was never written, the number was never recomputed, or the run ended before the deliverable existed. Our harness makes each of those failure modes impossible to hide, and it can be checked locally: 61 tests plus a WebSocket smoke test that runs a full task through the real server and checks that a deliverable was written by the tool loop.
 
 ## 1. Insight & Failure Analysis (25 points)
 
@@ -111,7 +111,7 @@ The writeup has one figure, below the limit of three. We do not show a score-vs-
 
 Verified on this machine:
 
-- `pytest tests/` → 58 passed, including an end-to-end loop test with a scripted model and a local directory standing in for the task container.
+- `pytest tests/` → 61 passed, including an end-to-end loop test with a scripted model and a local directory standing in for the task container.
 - `python scripts/smoke_local.py` → starts `serve.py`, connects a fake evaluator over WebSocket, receives `done`, confirms the tool loop wrote the deliverable, confirms progress logs and token usage frames.
 
 Not verified here:
