@@ -39,6 +39,44 @@ Before changing the harness, read `research/BEAM_PLAYBOOK.md`. It holds the full
 - Cancellation: on cancel, send done with best available partial results
 - Server binds to 0.0.0.0:$PORT within 120 seconds; max 8 concurrent requests
 
+## Critical gate — human-controlled GCP and GitHub Actions execution
+
+Workflow code, expected log output and real execution evidence are three
+different things. Only a green job with real logs counts as proof. The stages
+below need a human: no agent can add repository secrets or start a workflow run.
+
+**Gate status** (update only from real run logs)
+
+| Gate | Status |
+|---|---|
+| Repository workflow audit | Checked in code review; no run yet |
+| GitHub secrets configured | Human verification required |
+| Dry-run | NOT RUN |
+| Pre-baseline | NOT RUN |
+| Actual baseline evaluation | NOT RUN |
+| Official scoring evidence | NOT AVAILABLE |
+
+**Gate A — dry-run.** Job green; `submission.yaml`, `serve.py`, `harness.py`,
+`LICENSE`, `requirements.txt` all `OK`; all five secrets `SET`; final line
+`Dry-run: PASSED`. `artifacts/: ABSENT` is expected here. The job now fails when
+any secret is empty, so a green run means every secret is set.
+
+**Gate B — pre-baseline.** Three jobs green: `GCP auth: PASSED`;
+`Model generation test: PASSED (<declared model>)`;
+`Harness startup: PASSED (port 8080 listening)`.
+
+**Gate C — baseline.** Run a real dev task, merge the exported `artifacts/`,
+record the real score from `results.json`. Never fill `[TBD]` cells or claim a
+score without this run.
+
+Rules:
+
+- A stage the operator has not run is `NOT RUN`, never passed.
+- Never write a log line, score or artifact that no run produced.
+- When blocked, name the exact human action: add secret X, run stage Y.
+- Passing pre-baseline shows infrastructure readiness only. It is not
+  competition readiness.
+
 ## Definition of done (subset implemented)
 
 - [x] serve.py implements WebSocket protocol (taskbridge.py)

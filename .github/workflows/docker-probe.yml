@@ -84,11 +84,21 @@ jobs:
             echo "artifacts/: ABSENT (expected before the first eval run)"
           fi
           echo "--- Secrets ---"
-          [ -n "$MODEL_PROXY_KEY" ] && echo "MODEL_PROXY_KEY: SET" || echo "MODEL_PROXY_KEY: NOT SET"
-          [ -n "$GCP_PROJECT_ID" ] && echo "GCP_PROJECT_ID: SET" || echo "GCP_PROJECT_ID: NOT SET"
-          [ -n "$HF_TOKEN" ] && echo "HF_TOKEN: SET" || echo "HF_TOKEN: NOT SET"
-          [ -n "$GCP_WORKLOAD_IDENTITY_PROVIDER" ] && echo "WIF: SET" || echo "WIF: NOT SET"
-          [ -n "$GCP_SERVICE_ACCOUNT" ] && echo "GCP_SERVICE_ACCOUNT: SET" || echo "GCP_SERVICE_ACCOUNT: NOT SET"
+          MISSING_SECRET=0
+          for name in MODEL_PROXY_KEY GCP_PROJECT_ID HF_TOKEN \
+                      GCP_WORKLOAD_IDENTITY_PROVIDER GCP_SERVICE_ACCOUNT; do
+            if [ -n "${!name}" ]; then
+              echo "$name: SET"
+            else
+              echo "$name: NOT SET"
+              MISSING_SECRET=1
+            fi
+          done
+          if [ "$MISSING_SECRET" = "1" ]; then
+            echo "ERROR: one or more repository secrets are not set"
+            exit 1
+          fi
+          echo "Dry-run: PASSED (required files present, all five secrets set)"
 
   probe:
     if: github.event.inputs.stage == 'probe'
