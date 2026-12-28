@@ -155,6 +155,12 @@ class EngineeringOrchestrator:
         await self.session.log("Phase 7/8: Independent verification")
         await self._phase7_verify()
 
+        # Repair pass: if verification found real failures (not just unverified
+        # constraints), give the model one more chance to fix the numbers.
+        if not getattr(self, "_verification_repair_attempted", False):
+            self._verification_repair_attempted = True
+            await self._repair_from_verification()
+
         await self.session.log("Phase 8/8: Finalization")
         final = await self._phase8_finalize()
 
@@ -818,6 +824,9 @@ class EngineeringOrchestrator:
     # ------------------------------------------------------------------ #
     async def _phase7_verify(self) -> None:
         """Recompute key quantities and validate deliverables."""
+        # Reset so a re-run (e.g. after a repair pass) does not duplicate records.
+        self.verification = VerificationEngine()
+        self.safety_gate = SafetyGate()
         v = self.verification
 
         # Pass C — deliverable validation against the container.
@@ -951,6 +960,116 @@ class EngineeringOrchestrator:
             f"deliverables={v.deliverables.summary()['pass_rate']}"
         )
         await self.session.log(f"Failure taxonomy: {self.failure_taxonomy.summary()}")
+
+    # ------------------------------------------------------------------ #
+    # Verification-driven repair pass
+    # ------------------------------------------------------------------ #
+    async def _repair_from_verification(self) -> None:
+        """Run one repair pass when verification found real failures."""
+        v = self.verification
+        failures: list[str] = []
+        try:
+            num = v.numerical.summary()
+            if num.get("failed", 0) > 0:
+                failures.append(
+                    f"Numerical checks failed: {num['failed']} of {num.get('total', 0)}"
+                )
+            cons = v.constraints.summary()
+            if cons.get("failed", 0) > 0:
+                for r in v.constraints.records:
+                    if getattr(r, "status", "") == "Fail":
+                        failures.append(
+                            f"Constraint {getattr(r, 'requirement_id', '?')} failed: "
+                            f"{getattr(r, 'detail', '')}"
+                        )
+            deliv = v.deliverables.summary()
+            if deliv.get("failed", 0) > 0:
+                failures.append(
+                    f"Deliverables failed: {deliv['failed']} of {deliv.get('total', 0)}"
+                )
+            geo = v.geometry.summary()
+            if geo.get("failed", 0) > 0:
+                failures.append(
+                    f"Geometry checks failed: {geo['failed']} of {geo.get('total', 0)}"
+                )
+            sg = self.safety_gate.evaluate()
+            if not sg.passed:
+                for f in sg.mandatory_failures:
+                    failures.append(f"Safety: {f}")
+        except Exception:  # noqa: BLE001
+            return
+
+        if not failures:
+            return
+        left = self.session.time_left()
+        if left is not None and left < WRAP_UP_SEC * 2:
+            return
+
+        await self.session.log(
+            f"Verification repair: {len(failures)} failure(s) to address"
+        )
+        prompt = (
+            "Verification found these problems in the deliverables:\n"
+            + "\n".join(f"- {f}" for f in failures[:20])
+            + "\n\nFix the underlying calculations and update the affected "
+            "deliverables at their exact paths. Recompute, do not restate."
+        )
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": EXECUTION_SYSTEM},
+            {"role": "user", "content": prompt},
+        ]
+        tools = self._tool_schemas()
+        for turn in range(10):
+            if self.session.cancelled.is_set():
+                raise taskbridge.Cancelled()
+            left = self.session.time_left()
+            if left is not None and left < WRAP_UP_SEC:
+                break
+            result = await self._call_model(
+                messages=messages, tools=tools, tool_choice="auto",
+                time_left_sec=left,
+            )
+            if not result["ok"]:
+                if result.get("context_overflow"):
+                    self._compact(messages, aggressive=True)
+                    continue
+                break
+            content = (result.get("content") or "").strip()
+            tool_calls = result.get("tool_calls") or []
+            if content:
+                self.execution_summary = content
+                self.session.final_message = content
+            if not tool_calls:
+                break
+            messages.append({
+                "role": "assistant",
+                "content": content or None,
+                "tool_calls": [
+                    {
+                        "id": c.get("id") or f"vrepair_{turn}_{i}",
+                        "type": "function",
+                        "function": {
+                            "name": c.get("name", ""),
+                            "arguments": c.get("arguments") or "{}",
+                        },
+                    }
+                    for i, c in enumerate(tool_calls[:MAX_TOOL_CALLS_PER_TURN])
+                ],
+            })
+            calls = tool_calls[:MAX_TOOL_CALLS_PER_TURN]
+            outputs = await self._run_tools(calls)
+            for call, output in zip(calls, outputs):
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": call.get("id") or "call",
+                    "content": output,
+                })
+            self._compact(messages)
+        # Re-verify after the repair pass.
+        try:
+            await self._phase7_verify()
+        except Exception:  # noqa: BLE001
+            pass
 
     # ------------------------------------------------------------------ #
     # Phase 8 — Finalization
