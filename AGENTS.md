@@ -51,10 +51,12 @@ below need a human: no agent can add repository secrets or start a workflow run.
 |---|---|
 | Repository workflow audit | Checked in code review; no run yet |
 | GitHub secrets configured | Human verification required |
-| Dry-run | NOT RUN |
-| Pre-baseline | NOT RUN |
-| Actual baseline evaluation | NOT RUN |
+| Gate A — dry-run | NOT RUN |
+| Gate B — pre-baseline | NOT RUN |
+| Gate C — baseline | NOT RUN |
 | Official scoring evidence | NOT AVAILABLE |
+
+A gate is marked passed only from a real run URL and its log.
 
 **Gate A — dry-run.** Job green; `submission.yaml`, `serve.py`, `harness.py`,
 `LICENSE`, `requirements.txt` all `OK`; all five secrets `SET`; final line
