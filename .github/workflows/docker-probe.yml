@@ -595,29 +595,8 @@ jobs:
       - name: Require artifacts for every dev task
         run: |
           cd ${{ env.PLE_DIR }}
-          uv run python - "$GITHUB_WORKSPACE" <<'PY'
-          import pathlib, sys, yaml
-          entry = pathlib.Path(sys.argv[1])
-          dev = yaml.safe_load((pathlib.Path("eval") / "dev_set.yaml").read_text())
-          wanted = [t["id"] for t in dev["tasks"]]
-          art = entry / "artifacts"
-          present = {p.name for p in art.iterdir() if p.is_dir()} if art.is_dir() else set()
-          covered = [t for t in wanted if t in present]
-          missing = [t for t in wanted if t not in present]
-          extra = sorted(present - set(wanted))
-          print(f"dev tasks: {len(wanted)}; covered by artifacts/: {len(covered)}")
-          if extra:
-              print(f"warning: folders not in the dev set: {', '.join(extra[:5])}")
-          if missing:
-              print(f"ERROR: artifacts/ is missing {len(missing)} of {len(wanted)} dev tasks:")
-              for t in missing[:10]:
-                  print(f"  - {t}")
-              if len(missing) > 10:
-                  print(f"  ... and {len(missing) - 10} more")
-              print("Run stage eval-shard over every dev task, then commit artifacts/.")
-              sys.exit(1)
-          print("artifacts/ covers every dev task: PASSED")
-          PY
+          uv run python "$GITHUB_WORKSPACE/scripts/check_artifact_coverage.py" \
+            "$GITHUB_WORKSPACE" --dev-set eval/dev_set.yaml
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@v3
         with:
