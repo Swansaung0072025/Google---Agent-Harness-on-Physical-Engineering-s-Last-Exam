@@ -162,14 +162,6 @@ class EngineeringOrchestrator:
         await self.session.log(f"Telemetry: {self.telemetry.summary()}")
         return final
 
-        # Save knowledge base (Task 11).
-        try:
-            self.knowledge_base.save()
-        except Exception:
-            pass
-        await self.session.log(f"Telemetry: {self.telemetry.summary()}")
-        return final
-
     # ------------------------------------------------------------------ #
     # Phase 1 — Task Understanding
     # ------------------------------------------------------------------ #
@@ -233,7 +225,7 @@ class EngineeringOrchestrator:
             self.telemetry.exec_calls += 1
             output = listing.get("output", "")
             if listing.get("exit_code") not in (0, None):
-                self.telemetry.record_failure("tool", f"file discovery: {output[:200]}")
+                self.telemetry.record_failure("tool", "file discovery failed")
             for line in output.splitlines():
                 line = line.strip()
                 if not line or line.startswith("find:"):
@@ -252,7 +244,7 @@ class EngineeringOrchestrator:
             raise
         except Exception as exc:  # noqa: BLE001
             log.warning("File discovery failed: %s", exc)
-            self.telemetry.record_failure("tool", f"file discovery: {exc}")
+            self.telemetry.record_failure("tool", f"file discovery: {type(exc).__name__}")
 
         await self.session.log(f"Project inventory: {len(files)} file(s) under {self.workdir}")
 
@@ -263,7 +255,7 @@ class EngineeringOrchestrator:
             raise
         except Exception as exc:  # noqa: BLE001
             log.warning("MCP discovery failed: %s", exc)
-            self.telemetry.record_failure("http", f"mcp discovery: {exc}")
+            self.telemetry.record_failure("http", f"mcp discovery: {type(exc).__name__}")
         if self.mcp.clients:
             mcp_summary = ", ".join(
                 f"{c.name}({len(c.tools)} tools)" for c in self.mcp.clients
@@ -315,7 +307,7 @@ class EngineeringOrchestrator:
             if not result.ok:
                 await self.session.log(f"Could not read {entry['rel']}: {result.error}")
                 self.telemetry.record_failure(
-                    "document", f"{entry['rel']}: {result.error or 'read failed'}"
+                    "document", f"document read failed: {result.error or 'unknown'}"
                 )
                 continue
             snippet = result.text[:8000]
@@ -439,7 +431,7 @@ class EngineeringOrchestrator:
                     self._compact(messages, aggressive=True)
                     continue
                 await self.session.log(f"Model call failed: {result.get('error')}")
-                self.telemetry.record_failure("model", str(result.get("error")))
+                self.telemetry.record_failure("model", "model call failed")
                 await asyncio.sleep(min(5, 2 + turn))
                 continue
 
@@ -583,7 +575,7 @@ class EngineeringOrchestrator:
             raise
         except Exception as exc:  # noqa: BLE001 — report, never abort the task
             content = f"error: {type(exc).__name__}: {exc}"
-            self.telemetry.record_failure("tool", f"{name}: {exc}")
+            self.telemetry.record_failure("tool", f"{name}: {type(exc).__name__}")
         duration = time.monotonic() - start
         self.proof.record_tool(
             tool=name, args=args, result=None,
@@ -761,7 +753,7 @@ class EngineeringOrchestrator:
             else:
                 self.missing_deliverables.append(path)
                 await self.session.log(f"Missing deliverable after execution: {path}")
-                self.telemetry.record_failure("deliverable", f"missing: {path}")
+                self.telemetry.record_failure("deliverable", "required deliverable missing")
 
     async def _required_missing(self) -> list[str]:
         """Required deliverable paths that do not exist in the container."""
@@ -841,7 +833,9 @@ class EngineeringOrchestrator:
                 "wind velocity pressure", q, 20.0, 25.0, input_summary="V=100 mph",
             )
         except Exception as exc:  # noqa: BLE001
-            self.telemetry.record_failure("verification", f"numerical self-check: {exc}")
+            self.telemetry.record_failure(
+                "verification", f"numerical self-check: {type(exc).__name__}"
+            )
 
         # Pass B — constraint matrix from the understood constraints.
         if self.understanding:

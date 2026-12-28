@@ -11,7 +11,7 @@ totals or failure counts.
 
 | Check | Result |
 |-------|--------|
-| `pytest tests/` | 42 passed |
+| `pytest tests/` | 58 passed |
 | `python scripts/smoke_local.py` (real server + fake evaluator) | PASS: done frame, deliverable written by the tool loop, logs and usage frames |
 | `submission.yaml` model | `google-cloud/claude-opus-5-5` (valid sponsored id) |
 | `artifacts/` | Not generated (needs Docker + HF_TOKEN) |

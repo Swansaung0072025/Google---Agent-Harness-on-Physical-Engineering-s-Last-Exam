@@ -55,7 +55,7 @@ ever committed.
 Two checks run without a model, Docker or the dataset:
 
 ```bash
-python -m pytest tests/ -q      # 42 tests, including an end-to-end task loop
+python -m pytest tests/ -q      # 58 tests, including an end-to-end task loop
 python scripts/smoke_local.py   # real serve.py + fake evaluator over WebSocket
 ```
 

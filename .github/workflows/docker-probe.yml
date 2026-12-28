@@ -1,5 +1,14 @@
 name: PLE Evaluation Pipeline
 
+# Stage order (each stage is one manual run):
+#   1. dry-run           validate required files and report secret status
+#   2. probe             capture runner resources and Docker info
+#   3. pre-baseline      GCP auth, model generation, harness startup (no artifacts needed)
+#   4. eval-single       one real task, writes artifacts/
+#   5. eval-shard        many real tasks, writes artifacts/
+#   6. submission-check  `kit artifacts` and `kit check` on the committed submission
+# submission-check must run after a successful eval stage, because it needs artifacts/.
+
 on:
   workflow_dispatch:
     inputs:
@@ -8,7 +17,7 @@ on:
         required: true
         default: 'dry-run'
         type: choice
-        options: [dry-run, probe, kit-check, eval-single, eval-shard]
+        options: [dry-run, probe, pre-baseline, eval-single, eval-shard, submission-check]
       task_id:
         description: 'Task ID for eval-single'
         required: false
@@ -68,6 +77,12 @@ jobs:
             echo "ERROR: Required files missing"
             exit 1
           fi
+          echo "--- Artifacts (needed only for stage submission-check) ---"
+          if [ -d artifacts ]; then
+            echo "artifacts/: PRESENT"
+          else
+            echo "artifacts/: ABSENT (expected before the first eval run)"
+          fi
           echo "--- Secrets ---"
           [ -n "$MODEL_PROXY_KEY" ] && echo "MODEL_PROXY_KEY: SET" || echo "MODEL_PROXY_KEY: NOT SET"
           [ -n "$GCP_PROJECT_ID" ] && echo "GCP_PROJECT_ID: SET" || echo "GCP_PROJECT_ID: NOT SET"
@@ -121,17 +136,20 @@ jobs:
           path: probe-results/environment.txt
           retention-days: 30
 
-  kit-check:
-    if: github.event.inputs.stage == 'kit-check'
+  # ---------------------------------------------------------------------------
+  # PRE-BASELINE: runs before any task execution and before artifacts exist.
+  # Each check is its own job so a failure names the failing layer.
+  # ---------------------------------------------------------------------------
+  pre-baseline-gcp-auth:
+    if: github.event.inputs.stage == 'pre-baseline'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 10
     steps:
       - name: Check required credentials
         env:
           GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
-          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
         run: |
           if [ -z "$GCP_WORKLOAD_IDENTITY_PROVIDER" ]; then
             echo "ERROR: GCP_WORKLOAD_IDENTITY_PROVIDER is not set"
@@ -145,10 +163,46 @@ jobs:
             echo "ERROR: GCP_PROJECT_ID is not set"
             exit 1
           fi
-          if [ -z "$MODEL_PROXY_KEY" ]; then
-            echo "ERROR: MODEL_PROXY_KEY is not set"
+          if ! echo "$GCP_WORKLOAD_IDENTITY_PROVIDER" | grep -qE '/projects/[0-9]+/'; then
+            echo "ERROR: WIF provider must use the Google Cloud project NUMBER, not the project ID"
             exit 1
           fi
+          echo "All required credentials: SET"
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Verify access token
+        env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+        run: |
+          gcloud config set project "$GCP_PROJECT_ID" --quiet
+          if ! gcloud auth print-access-token >/dev/null 2>&1; then
+            echo "ERROR: Could not obtain an access token through WIF"
+            exit 1
+          fi
+          echo "GCP auth: PASSED"
+
+  pre-baseline-model-generation:
+    if: github.event.inputs.stage == 'pre-baseline'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check required credentials
+        env:
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+        run: |
+          for var in GCP_WORKLOAD_IDENTITY_PROVIDER GCP_SERVICE_ACCOUNT GCP_PROJECT_ID MODEL_PROXY_KEY; do
+            if [ -z "${!var}" ]; then
+              echo "ERROR: $var is not set"
+              exit 1
+            fi
+          done
           echo "All required credentials: SET"
       - uses: actions/checkout@v4
         with:
@@ -156,6 +210,15 @@ jobs:
       - uses: astral-sh/setup-uv@v4
       - run: uv tool install harbor==0.20.0 --with websockets
       - run: git clone --depth 1 ${{ env.PLE_REPO }} ${{ env.PLE_DIR }}
+      - name: Read declared competition model
+        run: |
+          MODEL_ID=$(sed -n 's/^model_api:[[:space:]]*google-cloud\///p' submission.yaml | head -1 | tr -d '[:space:]')
+          if [ -z "$MODEL_ID" ]; then
+            echo "ERROR: submission.yaml has no google-cloud/<id> model_api value"
+            exit 1
+          fi
+          echo "Declared model: $MODEL_ID"
+          echo "MODEL_ID=$MODEL_ID" >> "$GITHUB_ENV"
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@v3
         with:
@@ -190,26 +253,52 @@ jobs:
         env:
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
         run: |
-          echo "Testing authenticated model request to claude-opus-5-5..."
+          echo "Testing authenticated model request to $MODEL_ID (max_tokens=10)..."
+          REQUEST=$(printf '{"model":"%s","messages":[{"role":"user","content":"Reply with OK"}],"max_tokens":10}' "$MODEL_ID")
           RESPONSE=$(curl -s -X POST http://localhost:4000/v1/chat/completions \
             -H "Content-Type: application/json" \
             -H "Authorization: Bearer $MODEL_PROXY_KEY" \
-            -d '{"model":"claude-opus-5-5","messages":[{"role":"user","content":"Reply with OK"}],"max_tokens":10}' \
+            -d "$REQUEST" \
             --max-time 60)
           echo "Response: $RESPONSE"
           if echo "$RESPONSE" | grep -q "choices"; then
-            echo "Model generation test: PASSED"
+            echo "Model generation test: PASSED ($MODEL_ID)"
           else
-            echo "ERROR: Model generation test failed"
+            echo "ERROR: Model generation test failed ($MODEL_ID)"
             exit 1
           fi
-      - name: Kit check
+
+  pre-baseline-harness-startup:
+    if: github.event.inputs.stage == 'pre-baseline'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: astral-sh/setup-uv@v4
+      - name: Install requirements and import harness
         run: |
-          cd ${{ env.PLE_DIR }}
-          uv run python -m kit check $GITHUB_WORKSPACE
-        env:
-          MODEL_PROXY_URL: http://localhost:4000
-          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+          uv venv --python 3.12 /tmp/harness-venv
+          uv pip install --python /tmp/harness-venv/bin/python -r requirements.txt
+          /tmp/harness-venv/bin/python -c "import serve, harness; print('Harness import: OK')"
+      - name: Start server and confirm the WebSocket port listens
+        run: |
+          PORT=8080 MODEL_NAME=startup-check /tmp/harness-venv/bin/python serve.py > harness-startup.log 2>&1 &
+          SERVER_PID=$!
+          for i in $(seq 1 30); do
+            if /tmp/harness-venv/bin/python -c 'import socket, sys; sys.exit(0 if socket.socket().connect_ex(("127.0.0.1", 8080)) == 0 else 1)'
+            then
+              echo "Harness startup: PASSED (port 8080 listening)"
+              kill "$SERVER_PID" 2>/dev/null || true
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "ERROR: Harness did not listen on port 8080"
+          cat harness-startup.log
+          kill "$SERVER_PID" 2>/dev/null || true
+          exit 1
 
   eval-single:
     if: github.event.inputs.stage == 'eval-single'
@@ -412,3 +501,82 @@ jobs:
             artifacts/
             ${{ env.PLE_DIR }}/results.json
           retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # SUBMISSION CHECK: runs only after a successful eval stage has written
+  # artifacts/. Needs artifacts/ committed in the checked-out branch.
+  # ---------------------------------------------------------------------------
+  submission-check:
+    if: github.event.inputs.stage == 'submission-check'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check required credentials
+        env:
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+        run: |
+          for var in GCP_WORKLOAD_IDENTITY_PROVIDER GCP_SERVICE_ACCOUNT GCP_PROJECT_ID MODEL_PROXY_KEY; do
+            if [ -z "${!var}" ]; then
+              echo "ERROR: $var is not set"
+              exit 1
+            fi
+          done
+          echo "All required credentials: SET"
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Require committed artifacts
+        run: |
+          if [ ! -d artifacts ]; then
+            echo "ERROR: artifacts/ is missing."
+            echo "Run stage eval-single or eval-shard first, then commit its output."
+            exit 1
+          fi
+          echo "artifacts/: PRESENT ($(find artifacts -type f | wc -l) files)"
+      - uses: astral-sh/setup-uv@v4
+      - run: uv tool install harbor==0.20.0 --with websockets
+      - run: git clone --depth 1 ${{ env.PLE_REPO }} ${{ env.PLE_DIR }}
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - name: Start model proxy
+        env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+        run: |
+          cd ${{ env.PLE_DIR }}
+          export VERTEXAI_PROJECT=$GCP_PROJECT_ID
+          export MODEL_PROXY_KEY=$MODEL_PROXY_KEY
+          kit/model_proxy/start.sh &
+          for i in $(seq 1 30); do
+            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
+            sleep 2
+          done
+      - name: Proxy health check
+        run: |
+          for i in $(seq 1 15); do
+            RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:4000/health 2>/dev/null || echo "000")
+            if [ "$RESPONSE" = "200" ]; then
+              echo "Proxy health: OK"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "ERROR: Proxy health check failed"
+          exit 1
+      - name: Kit artifacts
+        run: |
+          cd ${{ env.PLE_DIR }}
+          uv run python -m kit artifacts $GITHUB_WORKSPACE
+      - name: Kit check
+        run: |
+          cd ${{ env.PLE_DIR }}
+          uv run python -m kit check $GITHUB_WORKSPACE
+        env:
+          MODEL_PROXY_URL: http://localhost:4000
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
