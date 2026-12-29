@@ -4,10 +4,12 @@ Short reference for the three `pre-baseline` jobs in
 `.github/workflows/docker-probe.yml`. It maps a real failure line to the
 smallest justified fix.
 
-Execution target: commit `5b3efbc`, branch
+Execution target: commit `3f9958d`, branch
 `freebuff/bda7454b495014e27397c24a`, stage `pre-baseline`.
 
-Status of every gate below is `NOT RUN` until a real GitHub Actions log exists.
+Gate state: Gate A is PASSED (run 52421690978). Gate B is BLOCKED (run
+52429208390) and Gate C is NOT RUN. A gate is passed only when a real GitHub
+Actions log shows the pass lines below.
 
 ## Rules
 
@@ -72,6 +74,18 @@ Proxy log faults:
 | Log ends inside `Downloading` or `Resolving` | First run still fetching Python 3.11 and litellm | Rerun once. If it repeats, raise the wait loop |
 
 Model test faults:
+
+Confirmed in run 52429208390, step `11_Authenticated model generation test`:
+
+```
+Response: {"error":{"message":"litellm.BadRequestError: Vertex_aiException BadRequestError - ('Unable to acquire impersonated credentials', ... "code": 403 ... "permission": "iam.serviceAccounts.getAccessToken" ...
+ERROR: Model generation test failed (claude-opus-5-5)
+```
+
+The proxy log shows the same line at startup: `Failed to load vertex credentials:
+('Unable to acquire impersonated credentials', ... 403 ...)`. This is the IAM
+impersonation fault of Job 1, not a model or proxy fault. Fix the service-account
+binding before you change any code.
 
 | Response sign | Likely cause | Smallest fix |
 |---|---|---|

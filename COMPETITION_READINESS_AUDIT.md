@@ -10,9 +10,12 @@ Date: 2026-12-28. Branch: `freebuff/bda7454b495014e27397c24a`. HEAD: `5db5ad2841
 - Smoke test: not run in this session (no model endpoint available locally).
 - `artifacts/`: absent (expected before first eval run).
 - `kit check` / `kit artifacts`: not run (need Docker).
-- Gate A (dry-run): NOT RUN. No workflow_dispatch run exists for this commit.
-- Gate B (pre-baseline): NOT RUN.
+- Gate A (dry-run): PASSED. [Run 52421690978](https://github.com/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam/actions/runs/52421690978), commit `0aa899c`.
+- Gate B (pre-baseline): BLOCKED. [Run 52429208390](https://github.com/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam/actions/runs/52429208390), commit `3f9958d`. Harness startup, proxy start and proxy health are green. Service-account impersonation fails with `iam.serviceAccounts.getAccessToken` 403 in both `pre-baseline-gcp-auth` and `pre-baseline-model-generation`.
 - Gate C (baseline): NOT RUN.
+
+Note: the code snapshot below is commit `5db5ad2`. The gate lines above come from
+later runs and replace the earlier `NOT RUN` state.
 - Official scoring evidence: NOT AVAILABLE. No dev-set run has been made.
 
 ## Competition requirements (from official repo /tmp/ple)
@@ -31,7 +34,7 @@ Date: 2026-12-28. Branch: `freebuff/bda7454b495014e27397c24a`. HEAD: `5db5ad2841
 | ID | Area | Severity | Evidence | Root cause | Proposed fix | Verification |
 |---|---|---|---|---|---|---|
 | A1 | Telemetry | Low | `ple_agent/telemetry.py:record_call` | Failed final calls counted as retries, inflating retries. | Remove retry increment from record_call. | Unit tests pass. |
-| A2 | Gates | Critical | No run URL exists | Gates require a human to dispatch workflows and set secrets. | Human runs Gate A/B/C. | Real run log. |
+| A2 | Gates | Critical | Gate A passed in run 52421690978. Gate B blocked in run 52429208390 with `iam.serviceAccounts.getAccessToken` 403. | Gate B needs a correct `roles/iam.workloadIdentityUser` binding on the exact service account and project. | Human fixes the IAM binding, then runs Gate B again, then Gate C. | Real run log with `GCP auth: PASSED`, `Model generation test: PASSED`, `Harness startup: PASSED`. |
 | A3 | Evaluation | Critical | No dev run | No Docker, HF_TOKEN, model proxy available in this environment. | Obtain credentials and run eval. | results.json + score. |
 | A4 | Verification | Medium | orchestrator._phase7_verify | Constraints are marked unverified; numerical self-checks are fixed constants, not task-specific. | Task-specific verification not yet implemented. | Future dev run. |
 | A5 | Model config | Low | model_config.load_model_config | Reads only MODEL_/OPENAI_ env vars; ANTHROPIC_/GEMINI_ aliases documented but not read. | Add fallback reads. | Unit test. |
@@ -63,8 +66,8 @@ Date: 2026-12-28. Branch: `freebuff/bda7454b495014e27397c24a`. HEAD: `5db5ad2841
 
 1. Docker daemon (needed by kit check and eval/run.py).
 2. HF_TOKEN for the gated dataset.
-3. GCP credentials and model proxy (GCP_PROJECT_ID, MODEL_PROXY_KEY, WIF provider and service account).
-4. A human to dispatch GitHub Actions workflows.
+3. A correct service-account IAM binding for workload identity federation. The five repository secrets are set, and the proxy starts, but impersonation returns 403.
+4. A human to dispatch GitHub Actions workflows and to change IAM policy.
 
 ## Verdict
 
