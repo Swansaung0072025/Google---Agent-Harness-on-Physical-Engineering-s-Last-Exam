@@ -3,6 +3,28 @@
 Evidence from run [52429208390](https://github.com/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam/actions/runs/52429208390),
 commit `3f9958d`. Job logs and the `proxy-log` artifact were read in full.
 
+## Latest evidence — run 52442233243 at `fd5ae5d`
+
+This is the current checkpoint. Full run logs were read (per-step files).
+
+| Job | Result | Exact line |
+|---|---|---|
+| `pre-baseline-harness-startup` | PASS | `03:36:26.651Z Harness startup: PASSED (port 8080 listening)` |
+| `pre-baseline-gcp-auth` | FAIL, step 5 `Verify access token` | `03:36:42.697Z ERROR: (gcloud.config.set) There was a problem refreshing your current auth tokens: ('Unable to acquire impersonated credentials', '{\n  "error": {\n    "code": 403,\n    "message": "Permission \'iam.serviceAccounts.getAccessToken\' denied on resource (or it may not exist). ...",\n    "status": "PERMISSION_DENIED", ... "permission": "iam.serviceAccounts.getAccessToken", "error_info_id": "CiQwMWEyYmZkZi0yN2JlLTdjNWUtOWY1NC1iMTNhYzc2YWNhMWMSAA=="` then `Process completed with exit code 1` |
+| `pre-baseline-model-generation` | PASS steps 9 and 10, FAIL step 11 | `03:36:54.064Z Proxy process is answering`; `03:36:57.549Z Proxy health: OK`; `03:37:09.058Z Response: {"error":{"message":"litellm.BadRequestError: Vertex_aiException BadRequestError - ('Unable to acquire impersonated credentials', ... 403 ... "permission": "iam.serviceAccounts.getAccessToken" ...)"`; `03:37:09.059Z ERROR: Model generation test failed (claude-opus-5-5)` |
+
+What this run settles:
+
+- `fd5ae5d` is the commit that ran. The job log prints `git log -1` as
+  `fd5ae5dcec4a8a7d9091ed56c68694e3be27db8d`.
+- The harness starts, and the proxy starts and answers an authenticated
+  `/health` in 3 seconds.
+- The 403 is unchanged from run 52429208390. The auth fix and the proxy fix
+  neither caused nor cleared it.
+- `GCP auth: PASSED` never printed. The only hit for that string is the echoed
+  script text in step 5.
+- Gate B is FAIL on real evidence. The next action is IAM, not code.
+
 ## What the logs prove
 
 | Fact | Where it is in the log |

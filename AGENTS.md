@@ -52,7 +52,7 @@ below need a human: no agent can add repository secrets or start a workflow run.
 | Repository workflow audit | Run 52421690978 (2026-12-29) |
 | GitHub secrets configured | Verified by run 52421690978: all five `SET` |
 | Gate A — dry-run | PASSED — [run 52421690978](https://github.com/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam/actions/runs/52421690978) |
-| Gate B — pre-baseline | BLOCKED — [run 52429208390](https://github.com/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam/actions/runs/52429208390): `iam.serviceAccounts.getAccessToken` 403 in the auth job and in the model job; proxy log shows the same 403. See `GATE_B_IAM_REPAIR.md` |
+| Gate B — pre-baseline | BLOCKED — [run 52442233243](https://github.com/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam/actions/runs/52442233243) at `fd5ae5d`: harness startup PASS, proxy health PASS, then `iam.serviceAccounts.getAccessToken` 403 in the auth job and in the model job. Earlier: [run 52429208390](https://github.com/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam/actions/runs/52429208390) at `3f9958d`, same 403. See `GATE_B_IAM_REPAIR.md` |
 | Gate C — baseline | NOT RUN |
 | Official scoring evidence | NOT AVAILABLE |
 
