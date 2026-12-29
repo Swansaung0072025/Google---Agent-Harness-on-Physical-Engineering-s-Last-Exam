@@ -707,11 +707,13 @@ jobs:
               gh run download "$RUN_ID" --name "$NAME" --dir "$DEST"
               SRC="$DEST"
               if [ -d "$DEST/artifacts" ]; then SRC="$DEST/artifacts"; fi
+              TASKS=""
               FOUND=0
               for TASK_DIR in "$SRC"/*/; do
                 [ -d "$TASK_DIR" ] || continue
                 TASK=$(basename "$TASK_DIR")
                 FOUND=1
+                TASKS="${TASKS:+$TASKS }$TASK"
                 if [ -d "artifacts/$TASK" ]; then
                   if diff -r "$TASK_DIR" "artifacts/$TASK" >/dev/null 2>&1; then
                     echo "    $TASK: present and identical, skipped"
@@ -737,6 +739,10 @@ jobs:
               for FILE in "$SRC"/*; do
                 [ -f "$FILE" ] || continue
                 BASE=$(basename "$FILE")
+                # manifest.json is merged per run below, never copied whole.
+                if [ "$BASE" = "manifest.json" ]; then
+                  continue
+                fi
                 if [ -f "artifacts/$BASE" ]; then
                   echo "    $BASE: already present, kept"
                 else
@@ -744,6 +750,21 @@ jobs:
                   echo "    $BASE: imported"
                 fi
               done
+              # Each zip carries the manifest of its own run. Merge the task
+              # entries, and refuse a run whose manifest does not match it.
+              MANIFEST="$SRC/manifest.json"
+              if [ ! -f "$MANIFEST" ]; then
+                if [ -n "$TASKS" ]; then
+                  echo "ERROR: $NAME copied task folders but has no manifest.json"
+                  exit 1
+                fi
+              else
+                python3 "$GITHUB_WORKSPACE/scripts/merge_manifest.py" \
+                  --entry "$GITHUB_WORKSPACE" \
+                  --run-id "$RUN_ID" \
+                  --source "$MANIFEST" \
+                  --tasks "$TASKS"
+              fi
             done
           done
           echo "artifacts/ now holds $(find artifacts -mindepth 1 -maxdepth 1 -type d | wc -l) task folder(s)"
