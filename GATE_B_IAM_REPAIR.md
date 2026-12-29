@@ -81,18 +81,57 @@ pool in it differs, that is the root cause.
 
 ## Step 2 — the binding to apply
 
-Use the provider-level wildcard. It is tighter than the pool wildcard, and it
-covers this repository's subjects only as far as the provider attribute
-condition allows.
+Use the documented attribute form. It limits impersonation to one repository.
+It also has no `/providers/` segment. The principal-identifier table in
+Google's IAM docs lists four pool members, and none of them contains
+`providers/`:
+
+- `.../workloadIdentityPools/POOL_ID/subject/SUBJECT`
+- `.../workloadIdentityPools/POOL_ID/group/GROUP_ID`
+- `.../workloadIdentityPools/POOL_ID/attribute.NAME/VALUE`
+- `.../workloadIdentityPools/POOL_ID/*`
+
+Do not use the earlier `.../providers/github-provider/*` member. It is not a
+documented form.
+
+Three things must be true before this command can work. Check them first:
+
+1. The provider maps `attribute.repository` to `assertion.repository`.
+2. The provider attribute condition accepts this repository and this branch.
+3. The number in the member is the project number of the pool resource, taken
+   from its own `name`, not from an assumed project.
 
 ```bash
-PROJ_NUM=$(gcloud projects describe "$PROJECT" --format="value(projectNumber)")
+REPO=Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam
+
+# Read the number from the pool resource itself.
+POOL_NAME=$(gcloud iam workload-identity-pools describe github-pool \
+  --project="$PROJECT" --location=global --format="value(name)")
+PROJ_NUM=$(echo "$POOL_NAME" | awk -F/ '{print $2}')
+
+# Check 1: the mapping must have attribute.repository.
+gcloud iam workload-identity-pools providers describe github-provider \
+  --project="$PROJECT" --location=global \
+  --workload-identity-pool=github-pool \
+  --format="value(attributeMapping)" | grep -q attribute.repository \
+  || echo "STOP: attribute.repository is not mapped. Do not bind yet."
+
+# Check 2: the condition must allow this repository.
+gcloud iam workload-identity-pools providers describe github-provider \
+  --project="$PROJECT" --location=global \
+  --workload-identity-pool=github-pool \
+  --format="value(attributeCondition)"
 
 gcloud iam service-accounts add-iam-policy-binding "$SA" \
   --project="$PROJECT" \
   --role="roles/iam.workloadIdentityUser" \
-  --member="principalSet://iam.googleapis.com/projects/${PROJ_NUM}/locations/global/workloadIdentityPools/github-pool/providers/github-provider/*"
+  --member="principalSet://iam.googleapis.com/projects/${PROJ_NUM}/locations/global/workloadIdentityPools/github-pool/attribute.repository/${REPO}" \
+  --condition=None
 ```
+
+Run the `add-iam-policy-binding` line only after both checks pass. If check 1
+fails, inspect the existing mapping first and prepare a reviewed
+`update-oidc` change. Do not add the mapping just because it is absent.
 
 Success prints `Updated IAM policy for serviceAccount [...]`.
 
@@ -103,10 +142,17 @@ one the direct impersonation flow needs. Add it only if a later log names it.
 ## Step 3 — prove it before the next Gate B
 
 ```bash
-gcloud iam service-accounts get-iam-policy "$SA" --format=json | grep -A3 workloadIdentityUser
+gcloud iam service-accounts get-iam-policy "$SA" --format=json \
+  | jq -r '.bindings[] | select(.role == "roles/iam.workloadIdentityUser")
+           | .members[]'
 ```
 
-The member must show the pool number and the provider id that the runner uses.
+The output must contain this exact member, with the pool's project number and
+the repository in `owner/repo` form:
+
+```
+principalSet://iam.googleapis.com/projects/<POOL_PROJECT_NUMBER>/locations/global/workloadIdentityPools/github-pool/attribute.repository/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam
+```
 
 ## Step 4 — run Gate B again
 

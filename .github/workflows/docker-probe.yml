@@ -380,18 +380,32 @@ jobs:
           cd ${{ env.PLE_DIR }}
           export VERTEXAI_PROJECT=$GCP_PROJECT_ID
           export MODEL_PROXY_KEY=$MODEL_PROXY_KEY
-          kit/model_proxy/start.sh &
-          for i in $(seq 1 30); do
-            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
+          nohup kit/model_proxy/start.sh > /tmp/proxy.log 2>&1 &
+          # /health requires the bearer key. The first start installs Python 3.11
+          # and litellm, so allow 5 minutes.
+          for i in $(seq 1 150); do
+            CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+              -H "Authorization: Bearer $MODEL_PROXY_KEY" \
+              http://localhost:4000/health 2>/dev/null || echo "000")
+            if [ "$CODE" = "200" ]; then echo "Proxy is answering"; break; fi
             sleep 2
           done
       - name: Proxy health check
+        env:
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
         run: |
-          for i in $(seq 1 15); do
-            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; exit 0; }
+          for i in $(seq 1 30); do
+            CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+              -H "Authorization: Bearer $MODEL_PROXY_KEY" \
+              http://localhost:4000/health 2>/dev/null || echo "000")
+            if [ "$CODE" = "200" ]; then
+              echo "Proxy health: OK"
+              exit 0
+            fi
             sleep 2
           done
-          echo "ERROR: Proxy not ready"
+          echo "ERROR: Proxy health check failed"
+          tail -n 50 /tmp/proxy.log 2>/dev/null || echo "(no proxy log)"
           exit 1
       - name: Validate inputs
         env:
@@ -520,18 +534,32 @@ jobs:
           cd ${{ env.PLE_DIR }}
           export VERTEXAI_PROJECT=$GCP_PROJECT_ID
           export MODEL_PROXY_KEY=$MODEL_PROXY_KEY
-          kit/model_proxy/start.sh &
-          for i in $(seq 1 30); do
-            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
+          nohup kit/model_proxy/start.sh > /tmp/proxy.log 2>&1 &
+          # /health requires the bearer key. The first start installs Python 3.11
+          # and litellm, so allow 5 minutes.
+          for i in $(seq 1 150); do
+            CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+              -H "Authorization: Bearer $MODEL_PROXY_KEY" \
+              http://localhost:4000/health 2>/dev/null || echo "000")
+            if [ "$CODE" = "200" ]; then echo "Proxy is answering"; break; fi
             sleep 2
           done
       - name: Proxy health check
+        env:
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
         run: |
-          for i in $(seq 1 15); do
-            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; exit 0; }
+          for i in $(seq 1 30); do
+            CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+              -H "Authorization: Bearer $MODEL_PROXY_KEY" \
+              http://localhost:4000/health 2>/dev/null || echo "000")
+            if [ "$CODE" = "200" ]; then
+              echo "Proxy health: OK"
+              exit 0
+            fi
             sleep 2
           done
-          echo "ERROR: Proxy not ready"
+          echo "ERROR: Proxy health check failed"
+          tail -n 50 /tmp/proxy.log 2>/dev/null || echo "(no proxy log)"
           exit 1
       - name: Validate inputs
         env:
@@ -657,15 +685,24 @@ jobs:
           cd ${{ env.PLE_DIR }}
           export VERTEXAI_PROJECT=$GCP_PROJECT_ID
           export MODEL_PROXY_KEY=$MODEL_PROXY_KEY
-          kit/model_proxy/start.sh &
-          for i in $(seq 1 30); do
-            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy ready"; break; }
+          nohup kit/model_proxy/start.sh > /tmp/proxy.log 2>&1 &
+          # /health requires the bearer key. The first start installs Python 3.11
+          # and litellm, so allow 5 minutes.
+          for i in $(seq 1 150); do
+            CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+              -H "Authorization: Bearer $MODEL_PROXY_KEY" \
+              http://localhost:4000/health 2>/dev/null || echo "000")
+            if [ "$CODE" = "200" ]; then echo "Proxy is answering"; break; fi
             sleep 2
           done
       - name: Proxy health check
+        env:
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
         run: |
           for i in $(seq 1 15); do
-            RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:4000/health 2>/dev/null || echo "000")
+            RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" \
+              -H "Authorization: Bearer $MODEL_PROXY_KEY" \
+              http://localhost:4000/health 2>/dev/null || echo "000")
             if [ "$RESPONSE" = "200" ]; then
               echo "Proxy health: OK"
               exit 0
