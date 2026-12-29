@@ -31,7 +31,7 @@ on:
         required: false
         default: '1'
       source_run_id:
-        description: 'Run id of an eval stage to import artifacts/ from (submission-check)'
+        description: 'Comma-separated run ids of eval stages to import artifacts/ from (submission-check)'
         required: false
         default: ''
 
@@ -680,25 +680,71 @@ jobs:
       # Turns the eval stage's zip into artifacts/ in this checkout, so the
       # checks below run on the real output. The official entry still needs
       # artifacts/ committed; this step prints that reminder.
-      - name: Import artifacts from an eval run
+      - name: Import artifacts from eval runs
         if: github.event.inputs.source_run_id != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN_ID: ${{ github.event.inputs.source_run_id }}
+          SOURCE_RUN_IDS: ${{ github.event.inputs.source_run_id }}
         run: |
           set -euo pipefail
-          echo "Importing eval artifacts from run $SOURCE_RUN_ID"
-          NAMES=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/artifacts?per_page=100" \
-            --jq '.artifacts[] | .name | select(startswith("eval-")) | select(endswith("-logs") | not)')
-          if [ -z "$NAMES" ]; then
-            echo "ERROR: run $SOURCE_RUN_ID has no eval-* artifact"
-            exit 1
-          fi
+          echo "Importing eval artifacts from runs $SOURCE_RUN_IDS"
           mkdir -p artifacts
-          for NAME in $NAMES; do
-            echo "  importing $NAME"
-            gh run download "$SOURCE_RUN_ID" --name "$NAME" --dir "/tmp/import/$NAME"
-            cp -a "/tmp/import/$NAME/." artifacts/
+          for RUN_ID in $(echo "$SOURCE_RUN_IDS" | tr ',' ' '); do
+            RUN_ID=$(echo "$RUN_ID" | tr -d '[:space:]')
+            [ -n "$RUN_ID" ] || continue
+            echo "Run $RUN_ID"
+            NAMES=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100" \
+              --jq '.artifacts[] | .name | select(startswith("eval-")) | select(endswith("-logs") | not)')
+            if [ -z "$NAMES" ]; then
+              echo "ERROR: run $RUN_ID has no eval-* artifact"
+              exit 1
+            fi
+            for NAME in $NAMES; do
+              DEST="/tmp/import/$RUN_ID/$NAME"
+              rm -rf "$DEST"
+              mkdir -p "$DEST"
+              echo "  $NAME"
+              gh run download "$RUN_ID" --name "$NAME" --dir "$DEST"
+              SRC="$DEST"
+              if [ -d "$DEST/artifacts" ]; then SRC="$DEST/artifacts"; fi
+              FOUND=0
+              for TASK_DIR in "$SRC"/*/; do
+                [ -d "$TASK_DIR" ] || continue
+                TASK=$(basename "$TASK_DIR")
+                FOUND=1
+                if [ -d "artifacts/$TASK" ]; then
+                  if diff -r "$TASK_DIR" "artifacts/$TASK" >/dev/null 2>&1; then
+                    echo "    $TASK: present and identical, skipped"
+                  else
+                    echo "ERROR: artifacts/$TASK exists and differs from run $RUN_ID ($NAME)"
+                    echo "Refusing to overwrite a kept result. Remove it deliberately first."
+                    exit 1
+                  fi
+                else
+                  cp -a "$TASK_DIR" "artifacts/$TASK"
+                  if [ -d "artifacts/$TASK/files" ] || [ -f "artifacts/$TASK/final_message.md" ]; then
+                    echo "    $TASK: imported"
+                  else
+                    echo "    $TASK: imported, but no files/ or final_message.md; check that run"
+                  fi
+                fi
+              done
+              if [ "$FOUND" = "0" ]; then
+                echo "ERROR: $NAME has no task folder at its root"
+                ls -la "$DEST"
+                exit 1
+              fi
+              for FILE in "$SRC"/*; do
+                [ -f "$FILE" ] || continue
+                BASE=$(basename "$FILE")
+                if [ -f "artifacts/$BASE" ]; then
+                  echo "    $BASE: already present, kept"
+                else
+                  cp -a "$FILE" "artifacts/$BASE"
+                  echo "    $BASE: imported"
+                fi
+              done
+            done
           done
           echo "artifacts/ now holds $(find artifacts -mindepth 1 -maxdepth 1 -type d | wc -l) task folder(s)"
           echo "REMINDER: commit artifacts/ before the official entry; kit check tests the committed tree."
