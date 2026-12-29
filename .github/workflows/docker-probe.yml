@@ -247,13 +247,15 @@ jobs:
           nohup kit/model_proxy/start.sh > /tmp/proxy.log 2>&1 &
           # The first call downloads Python 3.11 and litellm, so allow 5 minutes.
           for i in $(seq 1 150); do
-            curl -s http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy process is answering"; break; }
+            curl -s -H "Authorization: Bearer $MODEL_PROXY_KEY" http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy process is answering"; break; }
             sleep 2
           done
       - name: Proxy health check
+        env:
+          MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
         run: |
           for i in $(seq 1 30); do
-            RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:4000/health 2>/dev/null || echo "000")
+            RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $MODEL_PROXY_KEY" http://localhost:4000/health 2>/dev/null || echo "000")
             if [ "$RESPONSE" = "200" ]; then
               echo "Proxy health: OK"
               exit 0
