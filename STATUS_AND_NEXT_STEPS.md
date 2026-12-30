@@ -143,6 +143,10 @@ pre-expansion checkpoint.
 
 ## Remaining blockers (outside this machine)
 
+Gate C preparation is in `GATE_C_RUNBOOK.md`: the exact `eval-single` dispatch,
+log lines, zip root checks, manifest merge, coverage rule, offline regrade note
+and the evidence needed to declare Gate C passed.
+
 1. **Hugging Face dataset access** — request it at
    https://huggingface.co/datasets/google/physical-engineerings-last-exam
    then create a read token and set `HF_TOKEN`.

@@ -1,0 +1,238 @@
+# Gate C — baseline runbook
+
+This runbook prepares the first real evaluation run (stage `eval-single`) and
+the evidence that declares Gate C passed. It uses only facts in this repository:
+`.github/workflows/docker-probe.yml`, `scripts/eval_shards.py`,
+`scripts/merge_manifest.py`, `scripts/check_artifact_coverage.py` and
+`scripts/gen_figures.py`.
+
+State at `99e86a8`: Gate A is PASSED. Gate B is BLOCKED. Gate C is NOT RUN.
+No `results.json`, no score and no `artifacts/` exist. Do not fill a score into
+any document until the run below produces it.
+
+## 1. Prerequisites
+
+Do not dispatch this stage until all of these are true.
+
+1. Gate B passed in one real run: `GCP auth: PASSED`,
+   `Model generation test: PASSED (claude-opus-5-5)` and
+   `Harness startup: PASSED (port 8080 listening)`.
+   Gate B proves the five repository secrets work: `HF_TOKEN`, `MODEL_PROXY_KEY`,
+   `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT`, `GCP_PROJECT_ID`.
+   The `eval-single` job checks the same five secrets and prints
+   `All required credentials: SET`.
+2. The workflow at the chosen ref is `de0d9da` or later, so the import step
+   merges the manifest. Commit `99e86a8` changed docs only.
+3. No other run of this workflow is active. The workflow has the concurrency
+   group `ple-eval` with `cancel-in-progress: false`, so a second run waits.
+
+## 2. Exact dispatch
+
+First run: one task, one trial. `roof-deck-design` is a `checks` task.
+
+CLI:
+```bash
+gh workflow run docker-probe.yml \
+  --repo Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam \
+  --ref freebuff/bda7454b495014e27397c24a \
+  -f stage=eval-single \
+  -f task_id=roof-deck-design \
+  -f run_trials=1
+```
+
+Actions UI: Actions -> "PLE Evaluation Pipeline" -> Run workflow -> Branch
+`freebuff/bda7454b495014e27397c24a` -> stage `eval-single` -> task_id
+`roof-deck-design` -> run_trials `1` -> shard_tasks and source_run_id empty.
+
+API:
+```
+POST /repos/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam/actions/workflows/docker-probe.yml/dispatches
+{"ref":"freebuff/bda7454b495014e27397c24a","inputs":{"stage":"eval-single","task_id":"roof-deck-design","run_trials":"1"}}
+```
+
+The job timeout is 340 minutes. The agent budget is 19200 s (320 minutes) from
+`PLE_AGENT_TIME_BUDGET_SEC`. The run keeps 20 minutes for setup and grading.
+
+## 3. Environment and authentication
+
+The job sets these from repository secrets. You do not add them by hand.
+
+| Name | Used by |
+|---|---|
+| `HF_TOKEN` | `eval/run.py` (gated dataset) |
+| `MODEL_PROXY_KEY` | proxy start, proxy health, `kit check`, model client |
+| `GCP_PROJECT_ID` | `VERTEXAI_PROJECT` for the proxy |
+| `GCP_WORKLOAD_IDENTITY_PROVIDER` | `google-github-actions/auth@v3` |
+| `GCP_SERVICE_ACCOUNT` | `google-github-actions/auth@v3` |
+
+The job sets `MODEL_PROXY_URL=http://localhost:4000` and
+`PLE_AGENT_TIME_BUDGET_SEC=19200` itself. The workflow clones
+`google-research/ple` to `/tmp/ple`, installs `harbor==0.20.0` with websockets,
+starts `kit/model_proxy/start.sh`, and checks authenticated `/health`.
+
+## 4. Command the job runs
+
+Inside `/tmp/ple`:
+```bash
+uv run python eval/run.py "$GITHUB_WORKSPACE" \
+  --tasks "roof-deck-design" --trials "1" \
+  --out "$RUNNER_TEMP/ple-run"
+```
+
+`eval/run.py` exports deliverables to `$GITHUB_WORKSPACE/artifacts` unless
+`--no-export` is passed. It writes `results.json` to
+`$RUNNER_TEMP/ple-run/results.json`.
+
+## 5. Expected outputs
+
+| Path | Content |
+|---|---|
+| `$RUNNER_TEMP/ple-run/results.json` | task list, score, `kind`, `measured`, tokens, seconds |
+| `$RUNNER_TEMP/ple-run/attempt*/jobs/dev/*/agent/` | `serve.log`, `ple-engineering-agent.txt` |
+| `$GITHUB_WORKSPACE/artifacts/<task-id>/` | `files/`, `final_message.md` |
+| `$GITHUB_WORKSPACE/artifacts/manifest.json` | manifest written by the kit (`format: 1`) |
+
+The job uploads two artifacts, with 30-day retention:
+
+- `eval-roof-deck-design` — the `artifacts/` folder only.
+- `eval-roof-deck-design-logs` — `results.json` and the agent log folder.
+
+Download both before the 30 days end.
+
+## 6. Log lines to read
+
+Read the whole job log. These lines decide the result.
+
+1. `All required credentials: SET`.
+2. `Proxy health: OK`.
+3. `Inputs validated: task_id=roof-deck-design, run_trials=1`.
+4. `Run task` step: exit 0. A non-zero exit fails the job even when files exist.
+5. `results.json: PRESENT` (from the `Verify run outputs` step).
+6. `artifacts/: N file(s)` with N greater than 0. An empty folder fails the job
+   with "Run failed to produce graded output".
+7. Both upload steps succeeded with files. A "No files were found" warning on
+   `eval-roof-deck-design` means the zip will not work.
+8. The `Commit:` line shows the commit you dispatched.
+9. No `iam.serviceAccounts.getAccessToken` 403 and no `Model generation test
+   failed`. A 403 here means the Gate B IAM binding did not hold. Stop.
+
+## 7. Zip root checks for `eval-roof-deck-design`
+
+The `submission-check` import step uses the zip root as its source. Check:
+
+```bash
+gh run download <run_id> --repo Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam \
+  --name eval-roof-deck-design --dir /tmp/eval-check
+find /tmp/eval-check -maxdepth 2
+python3 -c "import json;d=json.load(open('/tmp/eval-check/manifest.json'));print(d['format'], d['harness']['tree'], d['dev_set'], list(d['tasks']))"
+```
+
+The import works when:
+
+- The root holds the task folder `roof-deck-design/` (or one `artifacts/` folder
+  that holds it), plus `manifest.json` as a file. The import skips a whole copy
+  of `manifest.json` and merges it.
+- `roof-deck-design/` holds `files/` and/or `final_message.md`.
+- `manifest.json` has `"format": 1`, a `tasks.roof-deck-design` object,
+  `harness.tree` and `dev_set`, and `tasks.roof-deck-design.tree` equals
+  `harness.tree`.
+- Zip size is under 512 MiB with no symlinks (competition rules).
+
+## 8. Manifest and coverage requirements
+
+The merge script, `scripts/merge_manifest.py`, runs once per imported run.
+
+- It adds the run's `tasks.<id>` entry to `artifacts/manifest.json`.
+- It stops if the copied folder has no entry in that run's manifest.
+- It stops if `harness.tree` or `dev_set` differs from the kept manifest.
+- It stops if `tasks.<id>.tree` differs from that run's `harness.tree`.
+- It stops if a kept entry differs from the new one.
+- A folder with no entry yet prints `warning: no manifest entry yet for: ...`.
+
+`scripts/check_artifact_coverage.py` is the hard coverage gate. The
+`submission-check` job runs it against `eval/dev_set.yaml` and needs a folder
+for all 29 dev tasks. After one run, coverage fails with
+`ERROR: artifacts/ is missing 28 of 29 dev tasks`. This is expected. Full
+coverage needs `eval-shard` runs for the other 28 tasks, one task per run
+(`scripts/eval_shards.py`). Do not edit the dev set to make the check pass.
+
+Note: `submission-check` imports artifacts into its own checkout, and `kit
+check` tests the committed tree. A full green `submission-check` also needs
+`artifacts/` committed. That needs your approval, and it does not belong to the
+first Gate C run.
+
+## 9. Import after Gate C
+
+```bash
+gh workflow run docker-probe.yml \
+  --repo Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam \
+  --ref freebuff/bda7454b495014e27397c24a \
+  -f stage=submission-check \
+  -f source_run_id=<eval-single run id>
+```
+
+Expected import log:
+
+```
+Importing eval artifacts from runs <run id>
+Run <run id>
+  eval-roof-deck-design
+    roof-deck-design: imported
+manifest: roof-deck-design merged from run <run id>
+manifest.json: 1 task(s) recorded in artifacts/
+artifacts/: PRESENT (... files)
+```
+
+The coverage step then fails with the 28 missing tasks above. That is the
+correct result for one imported run. The merge lines, the zip layout and the
+manifest entry are the Gate C import evidence.
+
+## 10. Offline regrading
+
+The official `eval/run.py` is the only grader. To regrade the exported
+artifacts without new model calls, use the official regrade option of
+`eval/run.py` from the cloned `google-research/ple` repository.
+
+`TOP1_STRATEGY.md` names `eval/run.py --artifacts` for this. That flag is not
+checked here: the official repository is not in this VM and the web was not
+reachable at `99e86a8`. Confirm it before use:
+
+```bash
+cd /tmp/ple && uv run python eval/run.py --help
+```
+
+Do not invent a flag, and do not write a local grader that changes scores.
+
+## 11. Score and cost records
+
+From `results.json` (do not estimate):
+
+- top-level `score`
+- per-task `kind`, `measured`, tokens (`input`, `output`, `cache`) and seconds
+
+Then fill `BENCHMARK_RESULTS.md` with the run URL, commit, task id, score,
+status, seconds and token totals. Fill the `[TBD]` cells in
+`writeup/writeup.md` only from this file. Make the two result figures only from
+this file:
+
+```bash
+python scripts/gen_figures.py --results <downloaded results.json> \
+  --input-price <USD per 1M input tokens> --output-price <USD per 1M output tokens>
+```
+
+## 12. Evidence needed to declare Gate C passed
+
+Gate C for the baseline passes only when all of these exist:
+
+1. A run URL and its run id, on a stated commit.
+2. A green `eval-single` job with the log lines in section 6.
+3. `results.json` from the `-logs` artifact, with a real `score` for
+   `roof-deck-design`.
+4. `eval-roof-deck-design` zip with the root layout in section 7.
+5. A `submission-check` run whose import prints the merge lines in section 9.
+6. `BENCHMARK_RESULTS.md` updated from that file, and the gate table in
+   `AGENTS.md` updated from that log.
+
+A single-task run is the Gate C baseline. It is not full dev-set coverage, not
+a competitive score, and not a submission. Do not mark Gate D or Gate E passed
+from it.
