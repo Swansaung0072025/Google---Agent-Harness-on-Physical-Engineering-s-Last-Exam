@@ -1,0 +1,76 @@
+name: Extract PLE Task Resources
+
+on:
+  workflow_dispatch:
+    inputs:
+      hf_revision:
+        description: 'HF dataset revision (blank = latest main)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  TASKS_REPO: google/physical-engineerings-last-exam
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: astral-sh/setup-uv@v4
+      - name: Download task.toml files from HF dataset
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REVISION: ${{ github.event.inputs.hf_revision }}
+        run: |
+          uv run --no-project --with huggingface-hub python - <<'PY'
+          import os
+          from huggingface_hub import snapshot_download, HfApi
+          repo = os.environ["TASKS_REPO"]
+          token = os.environ.get("HF_TOKEN") or None
+          rev = os.environ.get("HF_REVISION", "").strip() or None
+          if rev is None:
+              rev = HfApi().repo_info(repo, repo_type="dataset", token=token).sha
+          print("REVISION:", rev)
+          dest = "/tmp/hf-tasks"
+          snapshot_download(
+              repo_id=repo,
+              repo_type="dataset",
+              revision=rev,
+              local_dir=dest,
+              token=token,
+              allow_patterns=["tasks/*/task.toml"],
+          )
+          print("DOWNLOAD_OK")
+          PY
+      - name: Print all task.toml files
+        run: |
+          echo "===== TASK.TOML DUMP ====="
+          for f in /tmp/hf-tasks/tasks/*/task.toml; do
+            echo "----- $f -----"
+            cat "$f"
+            echo
+          done
+      - name: Extract resource summary
+        run: |
+          python3 - <<'PY'
+          import glob, os, json
+          try:
+              import tomllib
+          except ImportError:
+              import tomli as tomllib
+          rows = []
+          for f in sorted(glob.glob("/tmp/hf-tasks/tasks/*/task.toml")):
+              tid = os.path.basename(os.path.dirname(f))
+              with open(f, "rb") as fh:
+                  data = tomllib.load(fh)
+              env = data.get("environment", {}) or {}
+              rows.append({"task": tid, "environment": env, "top_keys": list(data.keys())})
+          print("===== RESOURCE_JSON =====")
+          print(json.dumps(rows, indent=2, default=str))
+          PY
