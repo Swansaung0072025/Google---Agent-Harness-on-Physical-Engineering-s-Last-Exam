@@ -35,7 +35,7 @@ on:
         required: false
         default: ''
       runner:
-        description: 'Runner label for probe and evaluation jobs (use a larger runner label when the default runner is too small)'
+        description: 'Runner label for probe and evaluation jobs (must match an available entry in config/runners.json)'
         required: false
         default: 'ubuntu-latest'
         type: string
@@ -46,14 +46,23 @@ permissions:
   # Read another run's artifacts for the submission-check import step.
   actions: read
 
-# Concurrency: each evaluation job locks one task with the group
-# ple-task-<task>. eval-single uses inputs.task_id; eval-shard uses
-# matrix.task, so both stages share the same lock for the same task. A lock
-# has cancel-in-progress: false and queue: max, which keeps up to 100 pending
-# jobs instead of replacing older pending work. There is no workflow-level
-# concurrency group: a key that includes shard_tasks gives two batches that
-# share a task different keys, so the shared task could run twice at once.
+# Concurrency: two layers work together.
+#
+# 1. One workflow-level group, ple-evaluation-pipeline: only one pipeline run
+#    is active at a time. cancel-in-progress: false never cancels a running
+#    pipeline. queue: max keeps up to 100 pending runs and never replaces an
+#    older pending run (the default single queue would replace it). Within the
+#    active run, eval-shard still starts up to max-parallel matrix jobs.
+# 2. One job-level lock per task, ple-task-<task>: eval-single uses
+#    inputs.task_id; eval-shard uses matrix.task. Both stages and every batch
+#    that contains the task use the same group, so the same task never runs
+#    twice at once. cancel-in-progress: false and queue: max protect it too.
 # A matrix job lock is evaluated per matrix entry.
+
+concurrency:
+  group: ple-evaluation-pipeline
+  cancel-in-progress: false
+  queue: max
 
 env:
   PLE_REPO: https://github.com/google-research/ple.git
@@ -116,7 +125,23 @@ jobs:
           fi
           echo "Dry-run: PASSED (required files present, all five secrets set)"
 
+  # Fails with a clear message when the runner input is not a configured,
+  # available label in config/runners.json. The probe and evaluation jobs need
+  # this job, so an unknown label never waits for a runner that does not exist.
+  runner-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Validate the runner choice
+        env:
+          RUNNER_LABEL: ${{ github.event.inputs.runner || 'ubuntu-latest' }}
+        run: python3 scripts/check_runner_choice.py --runner "$RUNNER_LABEL"
+
   probe:
+    needs: runner-check
     if: github.event.inputs.stage == 'probe'
     runs-on: ${{ github.event.inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 30
@@ -369,6 +394,7 @@ jobs:
           exit 1
 
   eval-single:
+    needs: runner-check
     if: github.event.inputs.stage == 'eval-single'
     runs-on: ${{ github.event.inputs.runner || 'ubuntu-latest' }}
     # One task, one lock. eval-shard uses the same ple-task-<task> group for
@@ -415,6 +441,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
+      - name: Check runner resources for this task
+        env:
+          TASK_ID: ${{ github.event.inputs.task_id }}
+        run: |
+          CPUS=$(nproc)
+          RAM_MB=$(free -m | awk '/^Mem:/{print $2}')
+          DOCKER_OK=0
+          if docker info >/dev/null 2>&1; then DOCKER_OK=1; fi
+          DOCKER_ROOT=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || echo /)
+          [ -d "$DOCKER_ROOT" ] || DOCKER_ROOT=/
+          DISK_MB=$(df -m "$DOCKER_ROOT" | awk 'NR==2{print $4}')
+          python3 scripts/check_runner_resources.py \
+            --task "$TASK_ID" \
+            --cpus "$CPUS" --ram-mb "$RAM_MB" \
+            --disk-mb "$DISK_MB" --docker-ok "$DOCKER_OK"
       - uses: astral-sh/setup-uv@v4
       - run: uv tool install harbor==0.20.0 --with websockets
       - run: git clone --depth 1 ${{ env.PLE_REPO }} ${{ env.PLE_DIR }}
@@ -546,6 +587,7 @@ jobs:
   # Turns shard_tasks into the eval-shard matrix. Duplicate ids, unknown ids
   # and an empty list stop here, before any task job starts.
   eval-plan:
+    needs: runner-check
     if: github.event.inputs.stage == 'eval-shard'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -618,6 +660,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
+      - name: Check runner resources for this task
+        env:
+          TASK_ID: ${{ matrix.task }}
+        run: |
+          CPUS=$(nproc)
+          RAM_MB=$(free -m | awk '/^Mem:/{print $2}')
+          DOCKER_OK=0
+          if docker info >/dev/null 2>&1; then DOCKER_OK=1; fi
+          DOCKER_ROOT=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || echo /)
+          [ -d "$DOCKER_ROOT" ] || DOCKER_ROOT=/
+          DISK_MB=$(df -m "$DOCKER_ROOT" | awk 'NR==2{print $4}')
+          python3 scripts/check_runner_resources.py \
+            --task "$TASK_ID" \
+            --cpus "$CPUS" --ram-mb "$RAM_MB" \
+            --disk-mb "$DISK_MB" --docker-ok "$DOCKER_OK"
       - uses: astral-sh/setup-uv@v4
       - run: uv tool install harbor==0.20.0 --with websockets
       - run: git clone --depth 1 ${{ env.PLE_REPO }} ${{ env.PLE_DIR }}

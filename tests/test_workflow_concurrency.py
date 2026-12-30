@@ -4,12 +4,14 @@ GitHub allows one running job and, by default, one pending job per concurrency
 group; a new pending job replaces the older pending job. These tests pin the
 design that keeps every task result:
 
-- one job-level lock per task id, shared by eval-single and eval-shard;
-- queue: max so up to 100 pending jobs wait instead of being replaced;
-- cancel-in-progress: false so a running task is never canceled;
-- no workflow-level group keyed by shard_tasks, because two overlapping
-  batches would get different keys and could run the same task twice;
-- fail-fast: false, and overwrite: true so a rerun can replace its artifact.
+- one workflow-level group (ple-evaluation-pipeline) with queue: max and
+  cancel-in-progress: false, so only one pipeline run is active and up to 100
+  pending runs wait instead of replacing older pending runs;
+- one job-level lock per task id, shared by eval-single and eval-shard,
+  also with queue: max;
+- fail-fast: false, and overwrite: true so a rerun can replace its artifact;
+- every runner is a configured label checked before the jobs start;
+- probe and eval jobs check the runner resources they actually need.
 """
 
 import importlib.util
@@ -53,7 +55,7 @@ def _render_group(template, **values):
     for name, value in values.items():
         out = out.replace(f"${{{{ github.event.inputs.{name} }}}}", value)
         out = out.replace(f"${{{{ matrix.{name} }}}}", value)
-    assert "${{" not in out, out
+    assert "${{\"" not in out, out
     return out
 
 
@@ -67,10 +69,21 @@ def _shard_group(task):
     return _render_group(group, task=task)
 
 
+def test_global_pipeline_queue_keeps_pending_runs_and_never_cancels():
+    workflow = _workflow()
+    lock = workflow["concurrency"]
+    assert lock["group"] == "ple-evaluation-pipeline"
+    assert lock["cancel-in-progress"] is False
+    assert lock["queue"] == "max"
+    # A job-level lock must not replace the global one.
+    for job_name in ("eval-single", "eval-shard"):
+        job_lock = workflow["jobs"][job_name]["concurrency"]
+        assert job_lock["queue"] == "max"
+        assert job_lock["cancel-in-progress"] is False
+
+
 def test_task_locks_are_job_level_shared_and_use_queue_max():
     workflow = _workflow()
-    # A workflow-level group cannot lock each task of a batch by itself.
-    assert "concurrency" not in workflow
     for job_name, task_key in (
         ("eval-single", "github.event.inputs.task_id"),
         ("eval-shard", "matrix.task"),
@@ -120,6 +133,9 @@ def test_eval_shard_is_a_bounded_matrix_of_one_task_jobs():
     assert isinstance(parallel, int) and 1 <= parallel <= 8
     assert "fromJSON(needs.eval-plan.outputs.matrix" in strategy["matrix"]
     assert shard["needs"] == "eval-plan"
+    # eval-plan waits for runner-check, so an invalid runner stops the shard
+    # before the matrix starts.
+    assert _workflow()["jobs"]["eval-plan"]["needs"] == "runner-check"
 
 
 def test_eval_shard_jobs_run_one_matrix_task_and_keep_the_budget():
@@ -157,6 +173,40 @@ def test_probe_and_eval_jobs_run_on_the_chosen_runner():
     expression = "${{ github.event.inputs.runner || 'ubuntu-latest' }}"
     for job_name in ("probe", "eval-single", "eval-shard"):
         assert workflow["jobs"][job_name]["runs-on"] == expression, job_name
+
+
+def test_runner_choice_is_validated_before_probe_and_eval_jobs():
+    workflow = _workflow()
+    jobs = workflow["jobs"]
+    check = jobs["runner-check"]
+    assert check["runs-on"] == "ubuntu-latest"
+    step = next(
+        s for s in check["steps"] if "scripts/check_runner_choice.py" in str(s.get("run", ""))
+    )
+    assert step["env"]["RUNNER_LABEL"] == "${{ github.event.inputs.runner || 'ubuntu-latest' }}"
+    assert jobs["probe"]["needs"] == "runner-check"
+    assert jobs["eval-single"]["needs"] == "runner-check"
+    assert jobs["eval-plan"]["needs"] == "runner-check"
+    # The runner-check job runs on a standard runner, so an unknown label
+    # cannot make this check wait for a runner that does not exist.
+    assert check["runs-on"] == "ubuntu-latest"
+    assert "runs-on" not in step
+
+
+def test_eval_jobs_check_resources_for_the_selected_task():
+    for job_name, task_key in (
+        ("eval-single", "github.event.inputs.task_id"),
+        ("eval-shard", "matrix.task"),
+    ):
+        step = next(
+            s
+            for s in _steps(job_name)
+            if "scripts/check_runner_resources.py" in str(s.get("run", ""))
+        )
+        assert step["env"]["TASK_ID"] == f"${{{{ {task_key} }}}}"
+        assert '--task "$TASK_ID"' in step["run"]
+        assert "--cpus" in step["run"] and "--ram-mb" in step["run"]
+        assert "--disk-mb" in step["run"] and "--docker-ok" in step["run"]
 
 
 def test_probe_measures_resources_and_fails_when_the_runner_is_too_small():

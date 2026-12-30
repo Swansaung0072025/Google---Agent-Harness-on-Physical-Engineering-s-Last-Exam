@@ -1,0 +1,5 @@
+{
+  "schema": 1,
+  "note": "Optional exact per-task values read from each task's task.toml [environment] cpus and memory_mb, and whether it uses a world image. Tasks without an entry use the official upper bounds from google-research/ple 40357c9 eval/README.md. Do not guess values.",
+  "tasks": {}
+}

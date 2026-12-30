@@ -11,7 +11,7 @@ totals or failure counts.
 
 | Check | Result |
 |-------|--------|
-| `pytest tests/` | 107 passed at `5197947` |
+| `pytest tests/` | 121 passed (local, after `5197947`) |
 | `python scripts/smoke_local.py` (real server + fake evaluator) | PASS: done frame, deliverable written by the tool loop, logs and usage frames |
 | `submission.yaml` model | `google-cloud/claude-opus-5-5` (valid sponsored id) |
 | `artifacts/` | Not generated (needs Docker + HF_TOKEN) |
@@ -29,6 +29,83 @@ totals or failure counts.
 - MCP traffic uses bytes bodies and accepts JSON or server-sent events.
 - Token usage is reported to the evaluator with each successful model call.
 - Deadline handling: wrap-up starts only when less than 240 s remain and the task budget is above 480 s, so a short task is not forced into wrap-up.
+
+## Runner eligibility and global queue correction (after 5197947)
+
+### Runner eligibility (verified)
+
+- The GitHub API reports the repository owner `Swansaung0072025` as type
+  `User`, not an organization. The repository is public.
+- GitHub Docs state that larger runners are only available for organizations
+  and enterprises on GitHub Team or GitHub Enterprise Cloud plans. They are
+  paid. This personal account cannot use a GitHub-hosted larger runner, and
+  the USD 0 rule excludes paid runners.
+- GitHub Docs list the free standard public runner `ubuntu-latest` as
+  4 CPUs, 16 GB RAM and 14 GB SSD, with free and unlimited use on public
+  repositories. This is the only confirmed available runner.
+- No self-hosted runner is configured. The cloud-only rule excludes the
+  laptop, WSL2 and local Docker. No runner label is invented.
+- `config/runners.json` now lists only `ubuntu-latest` (available and
+  confirmed). The `runner-check` job runs before `probe`, `eval-plan`,
+  `eval-single` and `eval-shard`. It fails with a clear error when the input
+  label is not configured or not available.
+
+### Task-aware resource checks
+
+`scripts/check_runner_resources.py` now accepts `--task <id>` (repeatable).
+The task demand comes from `config/task_resources.json` when exact values are
+known. Without an entry, it uses the official upper bounds: 4 task CPUs plus
+2 serve CPUs, 12 GB task memory plus 4.25 GB serve and egress, and 10 GB base
+disk plus 17 GB world image for `rubric` tasks. The dataset is gated, so no
+`task.toml` values are recorded yet and all 29 tasks use upper bounds.
+`eval-single` and `eval-shard` run this check for the selected task before
+starting the run.
+
+`scripts/classify_tasks.py --runner ubuntu-latest` reports for the 29 dev
+tasks: 0 FULLY SUPPORTED, 15 PARTIALLY SUPPORTED (non-rubric: disk fits, exact
+CPU and RAM are unknown and the upper bound does not fit) and 14 NOT SUPPORTED
+(rubric tasks need about 27 GB disk; the official README says 12 rubric tasks
+use world images, so this is conservative until exact metadata exists). The
+full dev set is NOT SUPPORTED on the confirmed free runner: the largest slot
+needs 6 CPUs, 16.25 GB RAM and about 27 GB free disk.
+
+### Global concurrency
+
+The workflow now has a workflow-level group:
+
+```yaml
+concurrency:
+  group: ple-evaluation-pipeline
+  cancel-in-progress: false
+  queue: max
+```
+
+Only one pipeline run is active at a time. `queue: max` keeps up to 100
+pending runs and does not replace an older pending run. The job-level
+`ple-task-<task>` locks stay in place, so a task still cannot run twice at
+once. Inside the active run, `eval-shard` still starts at most four matrix
+jobs (`max-parallel: 4`). Tests cover the global group, the shared task locks
+and the runner checks.
+
+### Cost and cloud options
+
+- GitHub Actions standard public runner: USD 0. This is the only platform
+  wired into the workflow.
+- CircleCI pricing page: open-source projects can get up to 400,000 credits
+  per month (about 80,000 build minutes on Linux, Arm and Docker). Eligibility
+  of this repository and the free Docker resource-class limits are not
+  confirmed, and no CircleCI config has run.
+- Kaggle Notebooks and Google Colab Free: no nested Docker for the official
+  PLE evaluator. Colab FAQ confirms free use with up to 12-hour sessions
+  depending on availability. They are for non-Docker experiments only.
+- Official judge and declared `google-cloud/claude-opus-5-5` model use Vertex
+  AI through the model proxy. A permanently free judge or model tier is not
+  verified; official scoring stays blocked under the USD 0 rule until that is
+  resolved.
+
+See `CLOUD_RUNNER_AUDIT.md` for the full evidence and next actions. Gate
+statuses did not change: Gate A PASSED, Gate B BLOCKED, Gate C NOT RUN. No
+push, dispatch or IAM change was made.
 
 ## Pre-evaluation audit at 5197947
 
@@ -95,7 +172,7 @@ values (`tests/test_runner_resources.py`).
   `.github/workflows/docker-probe.yml` with one targeted ignore:
   `unexpected key "queue" for "concurrency" section`. GitHub documents
   `queue: max`, but actionlint 1.7.12 does not list the key yet.
-- All 44 `run:` blocks pass `bash -n`.
+- All 47 `run:` blocks pass `bash -n`.
 - Shellcheck issues in existing steps are fixed: `echo | grep -q` under
   `pipefail` now uses here-strings, unused loop counters are `_`, and
   `$GITHUB_WORKSPACE` is quoted.

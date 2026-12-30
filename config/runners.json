@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "note": "Only confirmed available runners belong here. Add a runner only after the account or repository owner confirms its exact label and resources. Never add an invented label.",
+  "runners": [
+    {
+      "label": "ubuntu-latest",
+      "kind": "github-hosted-standard",
+      "available": true,
+      "cpus": 4,
+      "ram_mb": 16384,
+      "disk_mb": 14336,
+      "docker": true,
+      "cost": "USD 0 on public repositories",
+      "source": "GitHub Docs, standard GitHub-hosted runners for public repositories",
+      "notes": "Free and unlimited on public repositories. Confirmed labels with the same public specs include ubuntu-24.04 and ubuntu-22.04. This runner does not meet the full PLE requirement of 6 CPUs, 16.25 GB RAM and about 27 GB free disk."
+    }
+  ]
+}

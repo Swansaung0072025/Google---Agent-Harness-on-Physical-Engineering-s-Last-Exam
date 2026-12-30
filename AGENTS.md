@@ -59,14 +59,21 @@ below need a human: no agent can add repository secrets or start a workflow run.
 A gate is marked passed only from a real run URL and its log.
 
 **Runner requirement.** The standard public `ubuntu-latest` runner has 4 CPUs,
-16 GB RAM and a 14 GB SSD. The largest PLE dev task slot needs 6 CPUs and
-16.25 GB (12 GB task + 4.25 GB serve and egress), and one world task needs
-about 27 GB of free disk (about 10 GB base images + about 17 GB world image),
-from `eval/README.md` at google-research/ple 40357c9. The `probe` stage checks
-these values and fails when the runner is too small. `runner` is a workflow
-input: dispatch `probe`, `eval-single` and `eval-shard` with `-f runner=<label>`
-on a larger runner (8 CPUs, 32 GB RAM, 300 GB SSD) or another authorized
-environment. `max-parallel` sets the number of jobs, not the size of a runner.
+16 GB RAM and a 14 GB SSD and is free and unlimited on public repositories.
+The largest PLE dev task slot needs 6 CPUs and 16.25 GB (12 GB task + 4.25 GB
+serve and egress), and one world task needs about 27 GB of free disk (about
+10 GB base images + about 17 GB world image), from `eval/README.md` at
+google-research/ple 40357c9. GitHub larger runners are available only to
+organizations and enterprises on GitHub Team or Enterprise Cloud plans, and
+they are paid; this repository is owned by a personal account, so they are not
+an option under the USD 0 constraint. `config/runners.json` lists only
+confirmed available runners; today that is `ubuntu-latest` only. The
+`runner-check` job fails with a clear error when the `runner` input is not in
+that file. `probe` checks the full-dev-set requirement; `eval-single` and
+`eval-shard` check the selected task with `scripts/check_runner_resources.py`.
+No configured runner meets the full requirement, so Gate C cannot run on free
+cloud compute until an allowed runner exists. `max-parallel` sets the number
+of jobs, not the size of a runner.
 
 **Gate A — dry-run.** Job green; `submission.yaml`, `serve.py`, `harness.py`,
 `LICENSE`, `requirements.txt` all `OK`; all five secrets `SET`; final line

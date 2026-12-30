@@ -24,27 +24,35 @@ Do not dispatch this stage until all of these are true.
 2. The workflow at the chosen ref is `5197947` or later, so the import step
    merges the manifest, `eval-shard` runs a bounded matrix, each task has a
    job-level lock, and the probe checks runner resources.
-3. Concurrency: each evaluation job locks one task with the group
-   `ple-task-<task>`, with `cancel-in-progress: false` and `queue: max`.
-   `eval-single` uses `inputs.task_id`; each `eval-shard` matrix job uses
-   `matrix.task`. The two stages share the same lock for the same task, and
-   two different batches that include the same task share it too. Up to 100
-   pending jobs wait in a group instead of replacing older pending jobs. There
-   is no workflow-level group, because a key that includes `shard_tasks` would
-   give overlapping batches different keys. A run for another task does not
-   cancel or wait on this one.
-4. The chosen runner passed stage `probe` (`Runner feasibility: PASSED`). The
-   standard `ubuntu-latest` runner (4 CPUs, 16 GB RAM, 14 GB SSD) fails the
-   check: the largest PLE task slot needs 6 CPUs and 16.25 GB, and a world
-   task needs about 27 GB of free disk. Pass `-f runner=<label>` with a larger
-   runner (8 CPUs, 32 GB RAM, 300 GB SSD) or another authorized environment.
+3. Concurrency: the workflow-level group `ple-evaluation-pipeline` allows one
+   active pipeline run, with `cancel-in-progress: false` and `queue: max` so
+   up to 100 pending runs wait and no pending run replaces an older one.
+   Inside that run, each evaluation job also locks one task with the group
+   `ple-task-<task>`, with the same queue and cancel settings. `eval-single`
+   uses `inputs.task_id`; each `eval-shard` matrix job uses `matrix.task`.
+   The two stages share the same lock for the same task, and two different
+   batches that include the same task share it too. Up to four matrix jobs run
+   at once inside the active pipeline (`max-parallel: 4`).
+4. The runner input must be a label in `config/runners.json`; the
+   `runner-check` job stops an unknown or unavailable label before any probe
+   or evaluation job starts. The chosen runner must also pass the resource
+   check (`Runner feasibility: PASSED`) for the full set (`probe`) or for the
+   selected task (`eval-single`, `eval-shard`). The standard `ubuntu-latest`
+   runner (4 CPUs, 16 GB RAM, 14 GB SSD) fails the full-set check: the largest
+   PLE task slot needs 6 CPUs and 16.25 GB, and a world task needs about 27 GB
+   of free disk. It is also the only runner in `config/runners.json`, because
+   GitHub larger runners need an organization on Team or Enterprise Cloud and
+   are paid. No runner available under the USD 0 cloud-only rule meets the
+   requirement today. Do not dispatch `eval-single` until a configured runner
+   passes the resource check.
 
 ## 2. Exact dispatch
 
 First run: one task, one trial. `roof-deck-design` is a `checks` task.
 
-CLI (replace `<larger-runner-label>` with the label of a runner that passed
-`probe`; the default `ubuntu-latest` fails the resource check):
+CLI (replace `<configured-runner-label>` with the label of a runner in
+`config/runners.json` that passed the resource check; today `ubuntu-latest`
+fails it, so this dispatch is blocked until an allowed runner exists):
 ```bash
 gh workflow run docker-probe.yml \
   --repo Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam \
@@ -52,18 +60,18 @@ gh workflow run docker-probe.yml \
   -f stage=eval-single \
   -f task_id=roof-deck-design \
   -f run_trials=1 \
-  -f runner=<larger-runner-label>
+  -f runner=<configured-runner-label>
 ```
 
 Actions UI: Actions -> "PLE Evaluation Pipeline" -> Run workflow -> Branch
 `freebuff/bda7454b495014e27397c24a` -> stage `eval-single` -> task_id
-`roof-deck-design` -> run_trials `1` -> runner `<larger-runner-label>` ->
+`roof-deck-design` -> run_trials `1` -> runner `<configured-runner-label>` ->
 shard_tasks and source_run_id empty.
 
 API:
 ```
 POST /repos/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam/actions/workflows/docker-probe.yml/dispatches
-{"ref":"freebuff/bda7454b495014e27397c24a","inputs":{"stage":"eval-single","task_id":"roof-deck-design","run_trials":"1","runner":"<larger-runner-label>"}}
+{"ref":"freebuff/bda7454b495014e27397c24a","inputs":{"stage":"eval-single","task_id":"roof-deck-design","run_trials":"1","runner":"<configured-runner-label>"}}
 ```
 
 The job timeout is 340 minutes. The agent budget is 19200 s (320 minutes) from
@@ -179,7 +187,7 @@ gh workflow run docker-probe.yml \
   -f stage=eval-shard \
   -f run_trials=1 \
   -f shard_tasks=<28 task ids, comma-separated> \
-  -f runner=<larger-runner-label>
+  -f runner=<configured-runner-label>
 ```
 
 One run is one job per task through a matrix, at most 4 jobs at once
@@ -193,7 +201,8 @@ starts. Each task uploads its own `eval-<task>` and `eval-<task>-logs`
 artifacts, named from the matrix task, with `overwrite: true` so a rerun of
 the job replaces the same artifact instead of failing on a name conflict.
 `max-parallel` controls the job count, not runner CPU, RAM or disk; use a
-runner that passed `probe`.
+runner that passed the resource check. The workflow-level group
+`ple-evaluation-pipeline` also allows only one active pipeline run at a time.
 Do not edit the dev set to make the check pass.
 
 Note: `submission-check` imports artifacts into its own checkout, and `kit
