@@ -41,8 +41,15 @@ permissions:
   # Read another run's artifacts for the submission-check import step.
   actions: read
 
+# GitHub keeps one running and one pending run per concurrency group, and a
+# new pending run replaces the older pending run. A single shared group would
+# therefore cancel queued work when several stages are dispatched. Key the
+# group by what the run targets, so different tasks never cancel each other.
+# A second dispatch of the same target waits, and replaces only an older
+# pending run of that same target (duplicate-run prevention).
+# eval-shard runs a bounded matrix inside one run (see max-parallel).
 concurrency:
-  group: ple-eval
+  group: ple-eval-${{ github.event.inputs.stage }}-${{ github.event.inputs.task_id }}-${{ github.event.inputs.shard_tasks }}
   cancel-in-progress: false
 
 env:
@@ -494,12 +501,40 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  # Turns shard_tasks into the eval-shard matrix. Duplicate ids, unknown ids
+  # and an empty list stop here, before any task job starts.
+  eval-plan:
+    if: github.event.inputs.stage == 'eval-shard'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Plan the shard matrix
+        id: plan
+        env:
+          SHARD_TASKS: ${{ github.event.inputs.shard_tasks }}
+        run: |
+          set -euo pipefail
+          python3 scripts/eval_plan.py --tasks "$SHARD_TASKS" >> "$GITHUB_OUTPUT"
+
   eval-shard:
+    needs: eval-plan
     if: github.event.inputs.stage == 'eval-shard'
     runs-on: ubuntu-latest
     # GitHub stops one hosted job at 360 min. 340 leaves 20 min for setup, the
     # same value as SHARD_JOB_LIMIT_MIN in scripts/eval_shards.py.
     timeout-minutes: 340
+    # One job per task. max-parallel bounds how many tasks run at once, so a
+    # full dev-set dispatch never starts 28 containers together. fail-fast is
+    # off so one failed task does not cancel the other tasks in the matrix.
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.eval-plan.outputs.matrix || '{"task":["skipped"]}') }}
     steps:
       - name: Check required credentials
         env:
@@ -578,24 +613,24 @@ jobs:
           exit 1
       - name: Validate inputs
         env:
-          SHARD_TASKS: ${{ github.event.inputs.shard_tasks }}
+          TASK_ID: ${{ matrix.task }}
           RUN_TRIALS: ${{ github.event.inputs.run_trials }}
         run: |
-          if ! echo "$SHARD_TASKS" | grep -qE '^[a-zA-Z0-9_,-]+$'; then
-            echo "ERROR: Invalid shard_tasks format"
+          if ! echo "$TASK_ID" | grep -qE '^[a-zA-Z0-9_-]+$'; then
+            echo "ERROR: Invalid task_id format: $TASK_ID"
             exit 1
           fi
           if ! echo "$RUN_TRIALS" | grep -qE '^[1-9][0-9]*$'; then
             echo "ERROR: run_trials must be a positive integer"
             exit 1
           fi
-          echo "Inputs validated: shard_tasks=$SHARD_TASKS, run_trials=$RUN_TRIALS"
+          echo "Inputs validated: task_id=$TASK_ID, run_trials=$RUN_TRIALS"
       - name: Run shard
         env:
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          SHARD_TASKS: ${{ github.event.inputs.shard_tasks }}
+          TASK_ID: ${{ matrix.task }}
           RUN_TRIALS: ${{ github.event.inputs.run_trials }}
           # 320 min = 340 min job timeout less 20 min setup. taskbridge.Session
           # lowers the agent budget to this, so the run ends before the job is
@@ -605,7 +640,7 @@ jobs:
           cd ${{ env.PLE_DIR }}
           export MODEL_PROXY_URL=http://localhost:4000
           uv run python eval/run.py "$GITHUB_WORKSPACE" \
-            --tasks "$SHARD_TASKS" --trials "$RUN_TRIALS" \
+            --tasks "$TASK_ID" --trials "$RUN_TRIALS" \
             --out "$RUNNER_TEMP/ple-run"
       - name: Verify run outputs
         if: always()
@@ -637,14 +672,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: eval-shard-${{ github.run_id }}
+          name: eval-${{ matrix.task }}
           path: artifacts/
           if-no-files-found: warn
           retention-days: 30
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: eval-shard-${{ github.run_id }}-logs
+          name: eval-${{ matrix.task }}-logs
           path: |
             ${{ runner.temp }}/ple-run/results.json
             ${{ runner.temp }}/ple-run/attempt*/jobs/dev/*/agent/
