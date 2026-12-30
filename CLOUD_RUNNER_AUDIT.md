@@ -136,9 +136,9 @@ shows the disk problem is solved and the time-budget problem is not.
 
 New file `.circleci/config.yml`:
 
-- Workflow `verify`, one job on the `machine` executor, `image: default`,
-  `resource_class: large`, Docker used directly (no `docker` executor, no
-  remote Docker service).
+- Workflow `verify`, one job on the `machine` executor,
+  `image: ubuntu-2404:current`, `resource_class: large`, Docker used directly
+  (no `docker` executor, no remote Docker service).
 - Steps: checkout; environment diagnostics with start time; Docker daemon
   verification (`docker info`, `docker run --rm hello-world`); dependency
   install (`requirements.txt`, `pyyaml`, `pytest`); full unit tests
@@ -147,7 +147,7 @@ New file `.circleci/config.yml`:
   YAML parse); local protocol smoke test; resource measurement and task
   classification for both runners; artifact integrity (`sha256sum` of key
   files, artifact file list, `usage.txt` with elapsed time and estimated
-  credits, checkpoint tar); `store_artifacts` to `circleci-results`.
+  credits); `store_artifacts` to `circleci-results`.
 - One-hour limit: no step asks for more than 30 minutes without output; the
   job never runs `eval/run.py`; no task budget is shortened and no score is
   claimed.

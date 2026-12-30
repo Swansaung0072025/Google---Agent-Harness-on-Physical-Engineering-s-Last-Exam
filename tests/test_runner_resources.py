@@ -165,6 +165,17 @@ def test_classification_on_ubuntu_latest_marks_world_tasks_unsupported():
     assert all("Disk" in row["failed"] for row in by_status["NOT SUPPORTED"])
 
 
+def test_classification_marks_a_runner_below_the_lowest_task_demand_unsupported():
+    config = json.loads((ROOT / "config" / "runners.json").read_text(encoding="utf-8"))
+    runner = next(r for r in config["runners"] if r["label"] == "ubuntu-latest")
+    tiny = dict(runner, cpus=2, ram_mb=4096)
+    rows = classify_module.classify(tiny, {})
+    assert len(rows) == 29
+    # No exact values and below the lowest task demand (4 CPUs, 8.25 GB with
+    # serve and egress), so even a partial fit is impossible.
+    assert all(row["infra_status"] == "NOT SUPPORTED" for row in rows)
+
+
 def test_classification_with_exact_small_task_is_fully_supported():
     config = json.loads((ROOT / "config" / "runners.json").read_text(encoding="utf-8"))
     runner = next(r for r in config["runners"] if r["label"] == "ubuntu-latest")

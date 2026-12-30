@@ -3,11 +3,13 @@
 Checks (each prints PASS or FAIL; exit 1 on any FAIL):
 
 - version is 2.1;
-- at least one job uses the `machine` executor with Docker access;
+- every job uses the `machine` executor with Docker access and a documented
+  Ubuntu machine image tag;
 - the machine resource class is confirmed on the CircleCI Free plan in
   `config/runners.json` (for the default runner: `large`, 4 vCPU, 15 GB RAM,
   150 GB disk, 20 credits/min, 60-minute maximum job time);
 - no paid resource class is selected (only Free-plan classes are allowed);
+- every `no_output_timeout` is a whole number of minutes no more than 30m;
 - the workflow uses a serial group, so two pipelines do not run at once;
 - no job runs the official PLE evaluation (`eval/run.py`), because the Free
   plan job limit (1 hour) is below the official 360-minute task limit;
@@ -26,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -36,6 +39,12 @@ DEFAULT_RUNNERS = ROOT / "config" / "runners.json"
 # Linux VM / Remote Docker (x86) classes listed as available on the Free plan
 # in the CircleCI pricing matrix (2026-12-30).
 FREE_PLAN_CLASSES = {"medium", "large"}
+
+# Linux machine image tags documented by CircleCI (configuration reference,
+# 2026-12-30). Pinned tags have the form YYYY.MM.X.
+MACHINE_IMAGE_RE = re.compile(
+    r"^ubuntu-(2204|2404|2604):(current|\d{4}\.\d{2}\.\d+)$"
+)
 
 
 # Model and cloud credentials must not appear in this free verification job.
@@ -100,6 +109,15 @@ def validate(config_path: Path = DEFAULT_CONFIG, runners_path: Path = DEFAULT_RU
         if isinstance(job, dict) and isinstance(job.get("machine"), dict)
     ]
     check(bool(machine_jobs), "at least one job uses the machine executor")
+    non_machine = [
+        name
+        for name, job in jobs.items()
+        if not (isinstance(job, dict) and isinstance(job.get("machine"), dict))
+    ]
+    check(
+        not non_machine,
+        f"every job uses the machine executor (non-machine: {non_machine})",
+    )
 
     allowed = FREE_PLAN_CLASSES & free_plan_class_names(runners)
     check(
@@ -110,7 +128,10 @@ def validate(config_path: Path = DEFAULT_CONFIG, runners_path: Path = DEFAULT_RU
         machine = job["machine"]
         rc = machine.get("resource_class")
         image = machine.get("image")
-        check(bool(image), f"job '{name}' sets a machine image")
+        check(
+            bool(MACHINE_IMAGE_RE.match(str(image or ""))),
+            f"job '{name}' uses a documented Ubuntu machine image tag '{image}'",
+        )
         check(
             rc in allowed,
             f"job '{name}' uses Free-plan machine resource_class '{rc}' (allowed: {sorted(allowed)})",
@@ -119,12 +140,11 @@ def validate(config_path: Path = DEFAULT_CONFIG, runners_path: Path = DEFAULT_RU
             rc in FREE_PLAN_CLASSES,
             f"job '{name}' does not select a paid resource class",
         )
+        mixed = [key for key in ("docker", "macos", "windows", "executor") if key in job]
         check(
-            "docker" not in job,
-            f"job '{name}' does not mix the machine executor with a docker executor",
+            not mixed,
+            f"job '{name}' does not mix the machine executor with another executor ({mixed})",
         )
-    check(bool(machine_jobs) and "docker" not in {k for _, j in machine_jobs for k in j},
-          "machine jobs run Docker directly, not through a separate remote Docker service")
 
     runner = circleci.get("circleci-linuxvm-large")
     check(runner is not None, "config/runners.json has circleci-linuxvm-large")
@@ -170,20 +190,18 @@ def validate(config_path: Path = DEFAULT_CONFIG, runners_path: Path = DEFAULT_RU
     check("harbor==" not in rendered, "config does not install the PLE evaluator")
 
     workflows = config.get("workflows") or {}
-    serial = False
-    for workflow in workflows.values():
-        if not isinstance(workflow, dict):
-            continue
-        for job in workflow.get("jobs") or []:
-            if not isinstance(job, dict):
-                continue
-            # CircleCI YAML has two shapes: `- job: {serial-group: g}` and
-            # `- job:` with nested `serial-group: g`.
-            if job.get("serial-group"):
-                serial = True
-            for value in job.values():
-                if isinstance(value, dict) and value.get("serial-group"):
-                    serial = True
+    # CircleCI puts serial-group under the workflow job entry:
+    #   - verify:
+    #       serial-group: ple-evaluation-pipeline
+    serial = any(
+        isinstance(job_config, dict) and bool(job_config.get("serial-group"))
+        for workflow in workflows.values()
+        if isinstance(workflow, dict)
+        for job in workflow.get("jobs") or []
+        if isinstance(job, dict)
+        for job_config in job.values()
+        if isinstance(job_config, dict)
+    )
     check(serial, "workflow job has a serial-group to prevent overlapping runs")
 
     steps = [
@@ -216,12 +234,15 @@ def validate(config_path: Path = DEFAULT_CONFIG, runners_path: Path = DEFAULT_RU
         )
 
     for step in steps:
-        if isinstance(step, dict) and "no_output_timeout" in step:
-            value = str(step["no_output_timeout"])
-            check(
-                value.endswith("m") and int(value[:-1]) <= 30,
-                f"no_output_timeout '{value}' is at most 30m and under the 1-hour job limit",
-            )
+        run = step.get("run") if isinstance(step, dict) else None
+        if not isinstance(run, dict) or "no_output_timeout" not in run:
+            continue
+        value = str(run["no_output_timeout"])
+        match = re.fullmatch(r"(\d+)m", value)
+        check(
+            match is not None and int(match.group(1)) <= 30,
+            f"no_output_timeout '{value}' is a whole number of minutes no more than 30m",
+        )
 
     all_run_text = "\n".join(
         str(step["run"]) for step in steps if isinstance(step, dict) and "run" in step

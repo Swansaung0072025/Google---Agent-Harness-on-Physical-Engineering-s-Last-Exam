@@ -66,7 +66,7 @@ def test_circleci_job_uses_free_machine_class_with_docker_access():
     job = config["jobs"]["verify"]
     machine = job["machine"]
     assert machine["resource_class"] == "large"
-    assert machine["image"] == "default"
+    assert machine["image"] == "ubuntu-2404:current"
     # Machine executor only: no separate docker executor and no remote Docker.
     assert "docker" not in job
     text = CONFIG.read_text(encoding="utf-8")
@@ -122,6 +122,8 @@ def test_circleci_has_serial_group_and_artifact_export():
     assert "sha256sum" in text
     assert "scripts/smoke_local.py" in text
     assert "pytest tests/" in text
+    # store_artifacts already exports the whole directory; no extra tar copy.
+    assert "checkpoint.tar.gz" not in text
 
 
 def test_classification_on_circleci_separates_infrastructure_and_runtime():
@@ -206,6 +208,28 @@ def test_circleci_validator_rejects_model_call(tmp_path):
     failed = [message for ok, message in results if not ok]
     assert any("MODEL_API_KEY" in message for message in failed)
     assert any("localhost:4000" in message for message in failed)
+
+
+def test_circleci_validator_rejects_bad_image_mixed_executor_and_long_timeout(tmp_path):
+    import yaml
+
+    bad = _config()
+    bad["jobs"]["verify"]["machine"]["image"] = "default"
+    for step in bad["jobs"]["verify"]["steps"]:
+        if isinstance(step, dict) and isinstance(step.get("run"), dict):
+            if step["run"].get("name") == "Install dependencies":
+                step["run"]["no_output_timeout"] = "90m"
+    bad["jobs"]["extra"] = {
+        "docker": [{"image": "cimg/python:3.12"}],
+        "steps": [{"run": "echo extra"}],
+    }
+    path = tmp_path / "config.yml"
+    path.write_text(yaml.safe_dump(bad), encoding="utf-8")
+    results = validate_module.validate(path, RUNNERS)
+    failed = [message for ok, message in results if not ok]
+    assert any("documented Ubuntu machine image tag" in message for message in failed)
+    assert any("every job uses the machine executor" in message for message in failed)
+    assert any("no_output_timeout '90m'" in message for message in failed)
 
 
 def test_circleci_validator_rejects_wrong_credit_figures(tmp_path):

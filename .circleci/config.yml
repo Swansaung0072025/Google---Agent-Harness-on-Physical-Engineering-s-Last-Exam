@@ -7,10 +7,11 @@
 # 1 hour, and every official dev task has a 360-minute time limit. A shorter
 # run would be a time-limited experiment, not an official full-budget result.
 #
-# Runs on the default branch only, on the machine executor with the Linux VM
-# `large` class (4 vCPU, 15 GB RAM, 150 GB disk, 20 credits/min). The CircleCI
-# pricing matrix lists this class on the Free plan. No paid class is selected.
-# The serial group stops two pipelines from running at the same time.
+# Runs on any branch that pushes this file (there is no branch filter), on the
+# machine executor with the Linux VM `large` class (4 vCPU, 15 GB RAM, 150 GB
+# disk, 20 credits/min). The CircleCI pricing matrix lists this class on the
+# Free plan. No paid class is selected. The serial group stops two pipelines
+# from running at the same time.
 #
 # No credentials are used here. Do not add model, GCP or HF secrets to this
 # config until their cost and eligibility are confirmed.
@@ -20,7 +21,7 @@ version: 2.1
 jobs:
   verify:
     machine:
-      image: default
+      image: ubuntu-2404:current
       resource_class: large
     steps:
       - checkout
@@ -104,7 +105,7 @@ jobs:
             set -e
             echo "Classification written. This job does not run a PLE task."
       - run:
-          name: Artifact integrity check and safe checkpoint export
+          name: Artifact integrity check and usage estimate
           command: |
             set -euo pipefail
             cd "$HOME/project"
@@ -126,14 +127,12 @@ jobs:
             {
               echo "CircleCI job: verify, resource_class: large (4 vCPU, 15 GB RAM, 150 GB disk)"
               echo "Elapsed seconds: $ELAPSED (rounded up to $MINUTES billed minutes)"
-              echo "Estimated credits at 20 credits/min: $ESTIMATED_CREDITS"
+              echo "Estimated credits at 20 credits/min (steps after start only): $ESTIMATED_CREDITS"
+              echo "Checkout and job setup time are not in this estimate."
               echo "Expected charge: USD 0.00 on the Free plan"
               echo "Exact usage and remaining allowance: CircleCI Plan Overview page"
             } > /tmp/circleci-results/usage.txt
             cat /tmp/circleci-results/usage.txt
-            tar -czf /tmp/circleci-results/checkpoint.tar.gz \
-              -C /tmp/circleci-results environment.txt measured.txt checks.txt \
-              classify-circleci.txt classify-github.txt usage.txt
             ls -la /tmp/circleci-results
       - store_artifacts:
           path: /tmp/circleci-results

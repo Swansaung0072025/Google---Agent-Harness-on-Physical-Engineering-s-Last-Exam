@@ -39,6 +39,11 @@ RUNNERS = ROOT / "config" / "runners.json"
 # Every task in the official dev set has this time limit (eval_shards.py).
 OFFICIAL_TASK_MINUTES = 360
 
+# Lowest official task demand (eval/README.md): 2 task CPUs and 4 GB task
+# memory. The serve and egress containers add 2 CPUs and 4.25 GB.
+MIN_TASK_CPUS = 2
+MIN_TASK_RAM_MB = 4 * 1024
+
 
 def _load_resources():
     path = ROOT / "scripts" / "check_runner_resources.py"
@@ -73,6 +78,10 @@ def classify(
 ) -> list[dict]:
     tasks = resources._known_tasks()
     runtime_ok, runtime_detail = runtime_eligible(runner, task_minutes)
+    lowest_demand_fits = (
+        runner["cpus"] >= MIN_TASK_CPUS + resources.SERVE_CPUS
+        and runner["ram_mb"] >= MIN_TASK_RAM_MB + resources.SERVE_EGRESS_MB
+    )
     rows = []
     for task, domain, grading in tasks:
         need = resources.task_requirement(task, grading, catalog)
@@ -84,7 +93,7 @@ def classify(
         failed = [c.name for c in checks if not c.ok]
         if not failed:
             infra_status = "FULLY SUPPORTED"
-        elif exact or "Docker" in failed or "Disk" in failed:
+        elif exact or not lowest_demand_fits or "Docker" in failed or "Disk" in failed:
             infra_status = "NOT SUPPORTED"
         else:
             infra_status = "PARTIALLY SUPPORTED"
