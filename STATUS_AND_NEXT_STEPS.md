@@ -11,7 +11,7 @@ totals or failure counts.
 
 | Check | Result |
 |-------|--------|
-| `pytest tests/` | 61 passed |
+| `pytest tests/` | 97 passed at `be23225` |
 | `python scripts/smoke_local.py` (real server + fake evaluator) | PASS: done frame, deliverable written by the tool loop, logs and usage frames |
 | `submission.yaml` model | `google-cloud/claude-opus-5-5` (valid sponsored id) |
 | `artifacts/` | Not generated (needs Docker + HF_TOKEN) |
@@ -99,35 +99,50 @@ Official repo cloned at /tmp/ple-official (google-research/ple).
 - Unit tests (61 pass)
 - Smoke test (5/5 pass)
 
-## Capability status
+## Capability status — verified integration matrix (be23225)
 
-### Implemented and integrated into orchestrator
-- Task 1: Safety gate (SafetyGate in Phase 7)
-- Task 2: Evidence ledger (EvidenceLedger in Phase 3)
-- Task 3: Failure taxonomy (FailureTaxonomy, available for use)
-- Task 4: Adversarial review enhancements (10 questions in QualityReview)
-- Task 5: Deliverable completeness checker (in Phase 6)
-- Task 7: CAD/BIM inspection (GeometryVerifier in Phase 7)
-- Task 8: Cross-method verification (in VerificationEngine)
-- Task 9: Knowledge base (KnowledgeBase, saved after run)
-- Task 11: Difficulty scorer (TaskDifficultyScorer in Phase 1)
-- Task 12: Revision intelligence (RevisionIntelligence, available for use)
-- Task 13: Generalization tester (GeneralizationTester, available for use)
-- Task 14: Enhanced numerical verification (cross_method_verify, dual_calculation_check)
-- Task 15: Enhanced geometry verification (STEP validation, dimensions, clearance)
+The earlier text in this file said some modules were both integrated and not
+integrated. That was wrong. This table comes from a code read of
+`ple_agent/orchestrator.py` at `be23225`. "Called" means a call exists in the
+orchestrator code path, not only an import or a constructor call.
 
-### Implemented but not integrated
-- Task 3: Failure taxonomy (module exists, not called from orchestrator)
-- Task 12: Revision intelligence (module exists, not called from orchestrator)
-- Task 13: Generalization tester (module exists, not called from orchestrator)
+| Module | Implemented | Called from orchestrator | Tested independently | Tested end-to-end with a real model | Shown to raise a PLE score |
+|---|---|---|---|---|---|
+| `orchestrator.py` 8-phase loop | Yes | Entry point | Yes, scripted model (`tests/test_orchestrator_loop.py`) | No | No |
+| `model_client.py` | Yes | Yes, through `_call_model` | Yes, mocked endpoint | No | No |
+| `document_intelligence.py` | Yes | Yes, Phase 3 | Yes | No | No |
+| `verification/` (`run_all`) | Yes | Yes, Phase 7 | Yes | No | No |
+| `verification/safety_gate.py` | Yes | Yes, Phase 7 | Yes | No | No |
+| `verification/quality_review.py` | Yes | Yes, Phase 7 adversarial review | Yes | No | No |
+| `verification/constraints.py` | Yes | Constraints added, then marked unverified | Yes | No | No |
+| `verification/numerical.py` | Yes | Fixed self-checks only, not task values | Yes | No | No |
+| `verification/geometry.py` | Yes | Yes, `.ifc`, `.dxf`, `.step` in inventory | Yes | No | No |
+| `engineering/structural.py` | Yes | Fixed self-checks in Phase 7 only | Yes | No | No |
+| `engineering/civil.py`, `electrical.py`, `mechanical.py` | Yes | No, tests only | Yes | No | No |
+| `failure_taxonomy.py` | Yes | Yes: `classify` on missing deliverables, failed constraints and safety; summary logged | Yes | No | No |
+| `revision_intelligence.py` | Yes | `register_revision` on file names with a rev token; summary logged; output does not change later phases | Yes | No | No |
+| `generalization_test.py` | Yes | No, constructor only | Yes | No | No |
+| `knowledge_base.py` | Yes | `save()` at the end only; `add` and `search` are not called | Yes | No | No |
+| `difficulty_scorer.py` | Yes | `score` in Phase 1, logged only; it does not change reasoning depth or budget | Yes | No | No |
+
+Open gaps this audit confirms, with no score evidence yet:
+
+- Constraint verification is not task-specific. Constraints are marked
+  unverified, so a constraint pass rate from a real run will not measure them.
+- Adaptive reasoning effort is not wired. The difficulty score is logged only.
+- The civil, electrical and mechanical helpers are not called in a task run.
+- GeneralizationTester and the knowledge base add/search path are dead code in
+  the orchestrator.
+- No module has real-model or score evidence. Do not claim any performance
+  gain before a Gate C run.
 
 ### Removed or deferred
 - Task 6: Graceful degradation (partial-file writing removed from orchestrator)
 - Task 10: Checkpoint and resume (phase-skipping removed; module deleted)
 
 ### Awaiting Docker/credentials and real evaluation
-- Smoke test: 5/5 pass (local mock, uv run with websockets + deps)
-- Unit tests: 61 pass (current commit b932e28)
+- Smoke test: pass at `be23225` (local scripted model, real server and fake evaluator)
+- Unit tests: 97 pass at `be23225`
 - Kit check (requires Docker)
 - Dev-set artifacts via eval/run.py (requires Docker + HF_TOKEN)
 - 29 public dev tasks end-to-end

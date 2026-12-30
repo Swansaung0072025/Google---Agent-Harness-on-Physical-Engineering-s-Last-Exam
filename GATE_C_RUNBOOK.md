@@ -21,10 +21,13 @@ Do not dispatch this stage until all of these are true.
    `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT`, `GCP_PROJECT_ID`.
    The `eval-single` job checks the same five secrets and prints
    `All required credentials: SET`.
-2. The workflow at the chosen ref is `de0d9da` or later, so the import step
-   merges the manifest. Commit `99e86a8` changed docs only.
-3. No other run of this workflow is active. The workflow has the concurrency
-   group `ple-eval` with `cancel-in-progress: false`, so a second run waits.
+2. The workflow at the chosen ref is `be23225` or later, so the import step
+   merges the manifest and `eval-shard` runs a bounded matrix.
+3. The concurrency group is keyed by stage and target
+   (`ple-eval-<stage>-<task_id>-<shard_tasks>`), with `cancel-in-progress:
+   false`. A run for another task does not cancel or wait on this one. A
+   second dispatch of the same target waits, and replaces only an older
+   pending run of that same target.
 
 ## 2. Exact dispatch
 
@@ -153,8 +156,24 @@ The merge script, `scripts/merge_manifest.py`, runs once per imported run.
 `submission-check` job runs it against `eval/dev_set.yaml` and needs a folder
 for all 29 dev tasks. After one run, coverage fails with
 `ERROR: artifacts/ is missing 28 of 29 dev tasks`. This is expected. Full
-coverage needs `eval-shard` runs for the other 28 tasks, one task per run
-(`scripts/eval_shards.py`). Do not edit the dev set to make the check pass.
+coverage needs one `eval-shard` dispatch with the other 28 task ids in
+`shard_tasks`, comma-separated (`scripts/eval_shards.py` lists them):
+
+```bash
+gh workflow run docker-probe.yml \
+  --repo Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam \
+  --ref freebuff/bda7454b495014e27397c24a \
+  -f stage=eval-shard \
+  -f run_trials=1 \
+  -f shard_tasks=<28 task ids, comma-separated>
+```
+
+One run is one job per task through a matrix, at most 4 tasks at once
+(`max-parallel: 4`), and `fail-fast: false` so one failed task does not cancel
+the others. The `eval-plan` job stops an empty list, a repeated id or an id
+that is not a dev task before any task job starts. Each task uploads its own
+`eval-<task>` and `eval-<task>-logs` artifacts, named from the matrix task.
+Do not edit the dev set to make the check pass.
 
 Note: `submission-check` imports artifacts into its own checkout, and `kit
 check` tests the committed tree. A full green `submission-check` also needs
@@ -168,8 +187,11 @@ gh workflow run docker-probe.yml \
   --repo Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam \
   --ref freebuff/bda7454b495014e27397c24a \
   -f stage=submission-check \
-  -f source_run_id=<eval-single run id>
+  -f source_run_id=<eval-single run id>,<eval-shard run id>
 ```
+
+`source_run_id` takes one run id or several comma-separated run ids. For one
+matrix run, the import loops over every `eval-<task>` artifact in that run.
 
 Expected import log:
 
