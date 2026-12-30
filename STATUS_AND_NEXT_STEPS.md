@@ -30,6 +30,44 @@ totals or failure counts.
 - Token usage is reported to the evaluator with each successful model call.
 - Deadline handling: wrap-up starts only when less than 240 s remain and the task budget is above 480 s, so a short task is not forced into wrap-up.
 
+## Artifact manifest merge in submission-check (commit de0d9da)
+
+The `Import artifacts from eval runs` step no longer keeps the first run's
+`artifacts/manifest.json` and skips the rest. That old behavior dropped the
+entries of every later run, so a merged `artifacts/` would hold task folders
+with no manifest entry.
+
+The step now skips a whole copy of `manifest.json` and calls
+`scripts/merge_manifest.py` once for each imported run. The script merges the
+`tasks.<id>` entries of that run into `artifacts/manifest.json`.
+
+Rules the merge enforces:
+
+- Every task folder copied from a run must have a `tasks.<id>` entry in that
+  run's `manifest.json`. If it does not, the merge stops and the workflow fails.
+- `harness.tree` must match the kept value. A different value fails the merge
+  and prints `ERROR: harness.tree differs: kept X, run N has Y`.
+- `dev_set` must match the kept value. A different value fails the merge and
+  prints `ERROR: dev_set differs: kept X, run N has Y`.
+- `tasks.<id>.tree` must equal that run's `harness.tree`. If it does not, the
+  merge stops.
+- A task that is already recorded is kept when its entry is identical. A
+different entry fails the merge and leaves the file unchanged.
+- A task folder with no entry yet prints `warning: no manifest entry yet for:
+  ...`. This is a warning, not an error, because one eval run covers one task
+  and merges are incremental. `scripts/check_artifact_coverage.py` stays the
+  hard gate on full dev-set coverage.
+- A run with task folders but no `manifest.json` stops the import.
+
+A successful merge prints `manifest.json: N task(s) recorded in artifacts/`, or
+`manifest.json: unchanged (N task(s) recorded)` when every entry was already
+there.
+
+Tests: `tests/test_merge_manifest.py` has 9 tests. The full suite passed 88
+tests at `de0d9da`. The workflow YAML parses and `bash -n` on the import step
+passes. No eval run has been imported, so this merge has no live GitHub Actions
+evidence yet. No gate status changes.
+
 ## Official PLE audit results (Dec 27, 2026)
 
 Official repo cloned at /tmp/ple-official (google-research/ple).

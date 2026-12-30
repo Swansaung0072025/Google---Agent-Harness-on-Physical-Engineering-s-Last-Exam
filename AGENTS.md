@@ -71,6 +71,34 @@ any secret is empty, so a green run means every secret is set.
 record the real score from `results.json`. Never fill `[TBD]` cells or claim a
 score without this run.
 
+**Artifact manifest merge (submission-check import).** The `Import artifacts
+from eval runs` step merges one eval run at a time into
+`artifacts/manifest.json`. It skips a whole copy of `manifest.json` and runs
+`scripts/merge_manifest.py` once per imported run, with the run id and the task
+folders copied from that run.
+
+- It merges the `tasks.<id>` entries of each run's `manifest.json` into
+  `artifacts/manifest.json`. New entries are added. `created` keeps the later
+  timestamp. Identical entries are kept.
+- A folder copied from a run must have a `tasks.<id>` entry in that run's
+  manifest. The merge stops when it does not.
+- `harness.tree` must be the same in every run. The merge stops when a run's
+  `harness.tree` differs from the kept one.
+- `dev_set` must be the same in every run. The merge stops when a run's
+  `dev_set` differs from the kept one.
+- `tasks.<id>.tree` in a run must equal that run's `harness.tree`. The merge
+  stops when it does not.
+- A task already recorded with a different entry stops the merge. The file is
+  not changed.
+- A task folder in `artifacts/` with no entry yet prints
+  `warning: no manifest entry yet for: ...`. This is a warning, not an error,
+  because one eval run covers one task and merges are incremental. The
+  `scripts/check_artifact_coverage.py` check remains the hard gate.
+- A run that copied task folders but has no `manifest.json` stops the import.
+
+The merge is covered by `tests/test_merge_manifest.py` (9 tests). No eval run
+has been imported yet, so the merge has no live log evidence.
+
 Rules:
 
 - A stage the operator has not run is `NOT RUN`, never passed.
