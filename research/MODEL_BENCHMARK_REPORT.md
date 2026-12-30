@@ -26,4 +26,4 @@ No model benchmarking has been performed. Requires evaluation access.
 5. Final selection based on full run results.
 
 ## Current submission model
-google-cloud/claude-opus-5-5 (reasoning_effort=high, max_tokens=32000)
+google-cloud/claude-opus-5-5 (reasoning_effort=max, the official default for Claude; max_tokens=32000; not benchmarked)

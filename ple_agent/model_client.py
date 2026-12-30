@@ -2,8 +2,8 @@
 
 Wraps the OpenAI Chat Completions API (which every eligible google-cloud model
 serves through the evaluator gateway) with retries, deadline-aware timeouts,
-context-overflow signalling, and token-usage reporting. No provider-specific
-logic leaks into the engineering orchestrator.
+context-overflow signalling, token-usage reporting and Claude prompt-cache
+marks. No provider-specific logic leaks into the engineering orchestrator.
 """
 
 from __future__ import annotations
@@ -58,9 +58,14 @@ class ModelClient:
         tools: list[dict[str, Any]] | None,
         tool_choice: str | None,
     ) -> dict[str, Any]:
+        sent_messages = (
+            _marked_for_cache(messages)
+            if "claude" in (self.config.name or "").lower()
+            else messages
+        )
         payload: dict[str, Any] = {
             "model": self.config.name,
-            "messages": messages,
+            "messages": sent_messages,
             "max_completion_tokens": self.config.max_output_tokens,
         }
         if tools:
@@ -171,6 +176,35 @@ class ModelClient:
         if status is None:
             return True
         return status in RETRYABLE_STATUS or status >= 500
+
+
+def _marked_for_cache(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return messages with Claude cache marks on the system and newest turn.
+
+    Claude caches a prompt prefix only where the request marks it. This follows
+    the official sample harness: mark the first message and the newest message
+    with `cache_control` (2 of Claude's 4 breakpoints). The stored conversation
+    is not changed, so each call marks its own newest message. Other providers
+    cache automatically and get the original list unchanged.
+    """
+    out = list(messages)
+    if not out:
+        return out
+    for i in {0, len(out) - 1}:
+        message = out[i]
+        content = message.get("content")
+        if isinstance(content, str) and content:
+            out[i] = {
+                **message,
+                "content": [{
+                    "type": "text",
+                    "text": content,
+                    "cache_control": {"type": "ephemeral"},
+                }],
+            }
+        else:
+            out[i] = {**message, "cache_control": {"type": "ephemeral"}}
+    return out
 
 
 def _failure(message: str, context_overflow: bool = False) -> dict[str, Any]:

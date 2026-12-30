@@ -22,7 +22,6 @@ import contextlib
 import logging
 import os
 import sys
-import traceback
 from pathlib import Path
 
 import taskbridge
@@ -47,7 +46,6 @@ async def solve(session: taskbridge.Session) -> str:
     """Run one task session through the engineering execution loop."""
     session.telemetry = Telemetry()
     await session.log(f"PLE engineering harness starting (model={MODEL})")
-    await session.log(f"Instruction: {session.instruction[:500]}")
 
     orchestrator = EngineeringOrchestrator(model=MODEL, session=session)
     try:
@@ -60,13 +58,15 @@ async def solve(session: taskbridge.Session) -> str:
             "are in the task container."
         )
     except Exception as exc:  # noqa: BLE001 — any failure still ends with done
-        log.exception("Harness failed on task")
+        # Never write the instruction, exception text or traceback to the log:
+        # the evaluator captures stdout/stderr, and task content must not be
+        # logged. The exception type is safe metadata.
+        log.error("Harness failed on task: %s", type(exc).__name__)
         with contextlib.suppress(Exception):
-            await session.log(f"harness error: {exc}")
-            await session.log(traceback.format_exc()[-4000:])
+            await session.log(f"harness error: {type(exc).__name__}")
         return (
             session.final_message
-            or f"Harness failed before completion: {exc}. "
+            or f"Harness failed before completion ({type(exc).__name__}). "
             "Any deliverables already written are in the task container."
         )
 

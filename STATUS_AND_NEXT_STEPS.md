@@ -19,6 +19,26 @@ totals or failure counts.
 | Writeup figures | One: `writeup/figures/architecture.svg`, plus the cover. No result figures until a dev run exists |
 | Dev scores, token totals, failure counts | None yet: they need the dev run |
 
+## Harness compliance fixes after 8a824b5
+
+- `serve.py`, `ple_agent/orchestrator.py` and `ple_agent/mcp_client.py` no
+  longer write the task instruction, file names, deliverable paths, model
+  error text or a traceback to the trial log. Official agent guide: "Never log
+  or retain copies of task content, including hidden test tasks."
+- `ple_agent/model_client.py` marks the first and newest message with
+  `cache_control` for Claude models, as the official guide and sample harness
+  require. The stored conversation is not changed.
+- `ple_agent/model_config.py` defaults to the official effort: `max` for
+  Claude and GLM, `high` for the other models. `submission.yaml` no longer
+  forces `high`, so the declared Claude Opus 5.5 runs at `max` unless
+  `REASONING_EFFORT` overrides it.
+- `_phase3_evidence` now registers a revision for every extracted file. The
+  block was outside the loop and registered only the last file.
+- Tests: 144 passed locally (6 new tests). Official `kit validate` on this
+  repo: `ok: ple-engineering-agent, google-cloud/claude-opus-5-5 (Claude Opus
+  5.5); egress none`. Local smoke test and CircleCI validator pass. No model
+  call and no real evaluation were run.
+
 ## What changed in the harness
 
 - `serve.py` uses `taskbridge.run`, which owns the reader task, cancellation and the `done` frame.
@@ -95,10 +115,16 @@ is fully supported for an official run on CircleCI Free.
 ### Other free platforms checked
 
 None is confirmed to meet 6+ CPUs, 16.25+ GB RAM, 30+ GB disk, Docker and
-6-hour jobs with no card. GitHub Codespaces: 120 core-hours and 15 GB-month
-on GitHub Free, billed beyond the quota (GitHub Docs). GitLab Free: 400
-compute minutes/month, no card (pricing page). Hugging Face Spaces: free CPU
-Basic is 2 vCPU / 16 GB; 8 vCPU / 32 GB costs USD 22/month. Oracle Cloud
+6-hour jobs with no card. Azure Pipelines: Microsoft-hosted agents are 2 CPU /
+7 GB / 14 GB SSD; public projects are retired; the private free tier is 60 min
+per job and 1,800 min/month; 360-min jobs need paid parallel jobs (Microsoft
+Learn, 2026-12-30). GitHub Codespaces: 120 hours compute time and 15 GB-month
+on GitHub Free; overage is billed to the personal account (GitHub Docs).
+GitLab Free: hosted Linux runners are 2 vCPU / 8 GB / 30 GB default and
+4 vCPU / 16 GB / 50 GB medium; 8 vCPU / 32 GB / 100 GB is paid; 400 compute
+minutes/month, no card (GitLab Docs and pricing page, 2026-12-30). Hugging
+Face Spaces: free CPU Basic is 2 vCPU / 16 GB; 8 vCPU / 32 GB costs USD
+22/month. Oracle Cloud
 Always Free lists Arm Ampere A1 and Block Volume, needs a card for identity
 checks, may suspend idle accounts after 30 days, and the USD 300 trial is
 promotional and excluded; exact shape limits were not in the page text read.
@@ -106,9 +132,26 @@ Kaggle and Colab have no nested Docker. See `CLOUD_RUNNER_AUDIT.md`.
 
 ### Model and judge
 
-Still blocked. No free judge or non-billable route for the declared
-`google-cloud/claude-opus-5-5` is verified. A working generation test does
-not show the call is free.
+Verified on 2026-12-30 from `google-research/ple` at `40357c9` and the
+competition agent guide:
+
+- For the hidden test set, the organizers serve the declared
+  `google-cloud/<id>` model. `kit/models.py` says "Served by the organizers on
+  Google Cloud, at their cost." The agent guide says the evaluator injects a
+  per-submission key, and the serve container reaches only that model's
+  endpoint.
+- For local dev runs, `kit/model_proxy/start.sh` uses Vertex AI in the
+  participant's own Google Cloud project, billed to that project
+  (`docs/models.md`). `eval/README.md` also accepts any OpenAI-compatible
+  `JUDGE_BASE_URL`/`JUDGE_API_KEY` as the local judge; `JUDGE_MODEL` defaults
+  to `claude-opus-5-5`. Local-only own models are allowed for dev runs but are
+  not valid submission models.
+
+So official Stage 2 scoring does not bill participant model calls. Gate B and
+Gate C are local checks: they still need a local model proxy or a local-only
+model, Docker, and the Hugging Face dataset. No zero-cost local model/judge
+route is verified here, so Gate B remains BLOCKED and Gate C remains NOT RUN.
+No model call has been made or verified.
 
 ### CircleCI run status
 
@@ -189,10 +232,11 @@ and the runner checks.
 - Kaggle Notebooks and Google Colab Free: no nested Docker for the official
   PLE evaluator. Colab FAQ confirms free use with up to 12-hour sessions
   depending on availability. They are for non-Docker experiments only.
-- Official judge and declared `google-cloud/claude-opus-5-5` model use Vertex
-  AI through the model proxy. A permanently free judge or model tier is not
-  verified; official scoring stays blocked under the USD 0 rule until that is
-  resolved.
+- Official Stage 2 evaluation serves the declared `google-cloud` model at the
+  organizers' cost (`kit/models.py`; competition agent guide). Local dev runs
+  use a proxy billed to the participant's own GCP project, or a local-only
+  model. A zero-cost local dev model/judge route is not verified. Do not use
+  billable Vertex AI without approval.
 
 See `CLOUD_RUNNER_AUDIT.md` for the full evidence and next actions. Gate
 statuses did not change: Gate A PASSED, Gate B BLOCKED, Gate C NOT RUN. No

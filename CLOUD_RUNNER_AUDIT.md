@@ -175,8 +175,9 @@ None is confirmed to meet all of these.
 |---|---|---|---|
 | GitHub Actions | Standard public runners free; `ubuntu-latest` 4 CPU / 16 GB / 14 GB; 360-min cap | CPU, RAM, disk | https://github.com/join |
 | CircleCI Free | 30,000 credits/month, Linux VM large 4 vCPU / 15 GB / 150 GB, 1-hour cap; open-source 400,000 credits/month described, not verified | CPU, RAM, 60-min cap | https://circleci.com/signup/ |
-| GitHub Codespaces | GitHub Free personal accounts: 120 core-hours and 15 GB-month storage per month (GitHub Docs). Use beyond the quota is billed to the personal account | No 6-hour CI job model; 8-core uses the quota in about 15 h; specs, disk and no-card guarantee not verified | https://github.com/codespaces |
-| GitLab Free | 400 compute minutes per top-level group per month; no credit card required (GitLab pricing page) | 400 min/month is far below one 6-hour task; shared-runner specs, disk and Docker not verified | https://gitlab.com/-/trial_registrations/new |
+| GitHub Codespaces | GitHub Free personal accounts: 120 hours compute time and 15 GB-month storage per month; "Any usage beyond the included amounts is billed to the personal account" (GitHub Docs, 2026-12-30) | Storage quota is below 27 GB; overage is billed; no 6-hour CI job model; machine specs not in the billing page | https://github.com/codespaces |
+| GitLab Free | Hosted Linux runners (GitLab Docs, 2026-12-30): default small 2 vCPU / 8 GB / 30 GB; medium 4 vCPU / 16 GB / 50 GB; large 8 vCPU / 32 GB / 100 GB is Premium/Ultimate only (paid). Free tier: 400 compute minutes per top-level group per month; no credit card required (pricing page) | Free runner classes fail CPU (4 max) and RAM (16 GB max < 16.25 GB); large is paid; 400 min/month is below one 6-hour task | https://gitlab.com/-/trial_registrations/new |
+| Azure Pipelines | Microsoft-hosted Linux/Windows agents: 2 core CPU, 7 GB RAM, 14 GB SSD, at least 10 GB free disk (Microsoft Learn, 2026-12-30). Public projects are retired and cannot be created. Private free tier: 1 parallel job, up to 60 min per job, 1,800 min/month. Jobs up to 360 min need paid parallel jobs | Fails CPU, RAM and disk; free job limit is 60 min; 6-hour jobs are paid; public project is not available | https://azure.microsoft.com/products/devops/pipelines |
 | Hugging Face Spaces | CPU Basic: 2 vCPU, 16 GB RAM, free; CPU Upgrade 8 vCPU / 32 GB is USD 22/month (HF pricing page) | 2 vCPU is too small; free 8 vCPU is not offered; disk, Docker and 6-hour runs not verified | https://huggingface.co/join |
 | Oracle Cloud Always Free | Free Tier page lists Arm Ampere A1 Compute and Block Volume as Always Free. Card required for identity checks; idle accounts may be suspended after 30 days; USD 300 / 30-day trial is promotional and excluded | Exact A1 shape limits not shown in the page text read (no number claimed); ARM CPU vs x86 images; no-ci job semantics; needs card; not verified | https://www.oracle.com/cloud/free/ |
 | Kaggle Notebooks | User-provided specs: 4 CPU, 30 GB RAM, 12 h sessions; no nested Docker | No nested Docker for the evaluator | https://www.kaggle.com/ |
@@ -188,16 +189,30 @@ excluded. No container-nesting or quota workaround was used.
 
 ## 7. Model and judge cost
 
-The declared model is `google-cloud/claude-opus-5-5` and the leaderboard judge
-is Claude Opus 5.5 through the model proxy (Vertex AI), per `eval/README.md`.
-No permanently free judge or equivalent Google-sponsored model tier is
-verified on the pages read. A successful model generation test only shows the
-request works; it does not show the call is free. Under the USD 0 rule,
-official grading stays blocked unless the existing project setup is confirmed
-non-billable. Local models or a free Gemini API tier are not the official
-judge and cannot produce official scores. Do not use billable Vertex AI
-without approval. Official evaluation, local alternative-model evaluation and
-scripted tests must stay separate.
+Corrected on 2026-12-30 from `google-research/ple` at `40357c9` and
+`https://ple-bench.com/competition/agents`:
+
+- **Stage 2 hidden evaluation: organizers pay.** `kit/models.py` says the 12
+  `google-cloud` models are "Served by the organizers on Google Cloud, at
+  their cost". The agent guide says entries run on Google-sponsored models
+  only and the evaluator injects a per-submission key. The serve container
+  reaches only that model's endpoint. Participant API keys and model servers
+  are not accepted.
+- **Local dev evaluation: participant side.** `kit/model_proxy/start.sh`
+  serves the same model names through Vertex AI in the participant's own
+  Google Cloud project, billed to that project (`docs/models.md`).
+  `eval/README.md` accepts any OpenAI-compatible `JUDGE_BASE_URL` with
+  `JUDGE_API_KEY` as the local judge, and `JUDGE_MODEL` defaults to
+  `claude-opus-5-5`. Local-only models of your own are allowed for dev runs
+  and are not valid submission models.
+
+Implication: official Stage 2 scoring does not bill participant model calls.
+Gate B and Gate C remain local checks: `kit check`, `eval/run.py`, the dev
+set and local judge still need Docker, the gated dataset, and a model proxy
+or local-only model. No zero-cost local dev route has been verified, and no
+model call has been run here. Do not use billable Vertex AI without approval.
+Official evaluation, local alternative-model evaluation and scripted tests
+must stay separate.
 
 ## 8. Implemented changes
 
@@ -243,5 +258,7 @@ scripted tests must stay separate.
 5. Record exact `task.toml` values in `config/task_resources.json` after a
    gated dataset download, then re-run `scripts/classify_tasks.py` for both
    runners.
-6. Resolve Gate B IAM per `GATE_B_IAM_REPAIR.md` and confirm that model and
-   judge calls do not create charges before any evaluation run.
+6. Resolve Gate B IAM per `GATE_B_IAM_REPAIR.md` for local dev checks. The
+   official Stage 2 evaluator serves the declared model at the organizers'
+   cost (verified 2026-12-30). Gate B/C still need a no-charge local model
+   proxy or local-only model and judge; no model call has been verified.

@@ -109,7 +109,7 @@ class MCPClient:
                 pass
             return await self.list_tools()
         except Exception as exc:  # noqa: BLE001
-            log.warning("MCP initialize failed for %s: %s", self.name, exc)
+            log.warning("MCP initialize failed for %s: %s", self.name, type(exc).__name__)
             return False
 
     async def list_tools(self) -> bool:
@@ -129,7 +129,7 @@ class MCPClient:
             )
             return True
         except Exception as exc:  # noqa: BLE001
-            log.warning("MCP list_tools failed for %s: %s", self.name, exc)
+            log.warning("MCP list_tools failed for %s: %s", self.name, type(exc).__name__)
             return False
 
     @staticmethod

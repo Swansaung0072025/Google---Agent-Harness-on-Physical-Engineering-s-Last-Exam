@@ -11,6 +11,17 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+# The official model guide: Claude and GLM default to their highest reasoning
+# level (`max`); Gemini, gpt-oss, Gemma and Llama use `high` (Gemini refuses
+# `max`). REASONING_EFFORT overrides this choice.
+MAX_EFFORT_MODELS = ("claude", "glm")
+
+
+def default_reasoning_effort(model_name: str) -> str:
+    """Return the official default reasoning effort for a model name."""
+    lower = (model_name or "").lower()
+    return "max" if any(name in lower for name in MAX_EFFORT_MODELS) else "high"
+
 
 @dataclass
 class ModelConfig:
@@ -39,7 +50,10 @@ def load_model_config() -> ModelConfig:
               or os.environ.get("ANTHROPIC_API_KEY")
               or os.environ.get("GEMINI_API_KEY"))
 
-    effort = os.environ.get("REASONING_EFFORT", "high")
+    effort = (
+        os.environ.get("REASONING_EFFORT", "").strip()
+        or default_reasoning_effort(name)
+    )
     max_tokens = int(os.environ.get("MAX_OUTPUT_TOKENS", "32000"))
 
     return ModelConfig(

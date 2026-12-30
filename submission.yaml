@@ -1,7 +1,8 @@
 name: ple-engineering-agent
 # COMPETITION CONFIG: eligible google-cloud/<id> model for Stage 2 submission.
 # The evaluator injects model credentials and base URL at runtime.
-# For local development, use --model-base-url to override model_base_url.
+# For local development, set MODEL_PROXY_URL and MODEL_PROXY_KEY to a local
+# proxy that serves the google-cloud models (docs/models.md).
 model_api: google-cloud/claude-opus-5-5
 install: >-
   uv venv --python 3.12 /opt/harness/venv
@@ -9,5 +10,4 @@ install: >-
 serve: /opt/harness/venv/bin/python {src}/serve.py
 env:
   LOG_LEVEL: "info"
-  REASONING_EFFORT: "high"
   MAX_OUTPUT_TOKENS: "32000"

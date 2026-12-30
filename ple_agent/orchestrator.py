@@ -269,10 +269,7 @@ class EngineeringOrchestrator:
             log.warning("MCP discovery failed: %s", type(exc).__name__)
             self.telemetry.record_failure("http", f"mcp discovery: {type(exc).__name__}")
         if self.mcp.clients:
-            mcp_summary = ", ".join(
-                f"{c.name}({len(c.tools)} tools)" for c in self.mcp.clients
-            )
-            await self.session.log(f"MCP servers: {mcp_summary}")
+            await self.session.log(f"MCP servers ready: {len(self.mcp.clients)}")
         return files
 
     @staticmethod
@@ -306,6 +303,8 @@ class EngineeringOrchestrator:
         readable = (".pdf", ".xlsx", ".xls", ".csv", ".txt", ".md", ".rst", ".eml", ".json")
         budget_chars = 60_000
         used_chars = 0
+        extracted_files = 0
+        unreadable = 0
         for entry in self.inventory:
             if entry["extracted"] or used_chars >= budget_chars:
                 continue
@@ -317,10 +316,8 @@ class EngineeringOrchestrator:
                 continue
             result = self.docs.extract_bytes(entry["path"], raw)
             if not result.ok:
-                await self.session.log(f"Could not read {entry['rel']}: {result.error}")
-                self.telemetry.record_failure(
-                    "document", f"document read failed: {result.error or 'unknown'}"
-                )
+                unreadable += 1
+                self.telemetry.record_failure("document", "document read failed")
                 continue
             snippet = result.text[:8000]
             used_chars += len(snippet)
@@ -337,28 +334,28 @@ class EngineeringOrchestrator:
                 independently_verified=False,
                 detail=f"extracted via {result.method}",
             )
-            await self.session.log(
-                f"Extracted {entry['rel']} ({result.method}, {len(result.text)} chars)"
-            )
+            extracted_files += 1
 
-        # Register document revisions for revision intelligence (Task 14).
-        try:
-            import re as _re
-            m = _re.search(
-                r"(?:rev|revision|v)\s*[-_]?\s*([A-Za-z0-9.]+)",
-                entry["rel"], _re.IGNORECASE,
-            )
-            if m:
-                label = m.group(1)
-                self.revision_intel.register_revision(
-                    file_path=entry["path"],
-                    revision_label=label,
-                    is_latest=("latest" in entry["rel"].lower()
-                               or "final" in entry["rel"].lower()),
+            # Register document revisions for revision intelligence (Task 14).
+            try:
+                m = re.search(
+                    r"(?:rev|revision|v)\s*[-_]?\s*([A-Za-z0-9.]+)",
+                    entry["rel"], re.IGNORECASE,
                 )
-        except Exception:  # noqa: BLE001
-            pass
+                if m:
+                    label = m.group(1)
+                    self.revision_intel.register_revision(
+                        file_path=entry["path"],
+                        revision_label=label,
+                        is_latest=("latest" in entry["rel"].lower()
+                                   or "final" in entry["rel"].lower()),
+                    )
+            except Exception:  # noqa: BLE001
+                pass
 
+        await self.session.log(
+            f"Evidence extraction: {extracted_files} file(s) read, {unreadable} unreadable"
+        )
         return evidence
 
     async def _read_bytes(self, path: str) -> bytes | None:
@@ -461,7 +458,7 @@ class EngineeringOrchestrator:
                 if result.get("context_overflow"):
                     self._compact(messages, aggressive=True)
                     continue
-                await self.session.log(f"Model call failed: {result.get('error')}")
+                await self.session.log("Model call failed")
                 self.telemetry.record_failure("model", "model call failed")
                 await asyncio.sleep(min(5, 2 + turn))
                 continue
@@ -786,7 +783,7 @@ class EngineeringOrchestrator:
                 self.deliverables_created.append(path)
             else:
                 self.missing_deliverables.append(path)
-                await self.session.log(f"Missing deliverable after execution: {path}")
+                await self.session.log("A required deliverable is missing after execution")
                 self.telemetry.record_failure("deliverable", "required deliverable missing")
 
     async def _required_missing(self) -> list[str]:

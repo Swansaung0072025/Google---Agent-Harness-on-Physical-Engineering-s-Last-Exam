@@ -158,6 +158,14 @@ def test_loop_executes_tools_and_finds_deliverable(tmp_path):
     assert session.usage_reports and session.usage_reports[0]["model"] == "scripted"
     assert "Discipline: structural" in final
 
+    # The trial log carries progress and counts only, never task text,
+    # project file names, file content or deliverable paths.
+    joined_logs = "\n".join(session.logs)
+    assert "Compute the tensile check" not in joined_logs
+    assert "Design load" not in joined_logs
+    assert "notes.md" not in joined_logs
+    assert "report.md" not in joined_logs
+
 
 def test_missing_deliverable_is_reported_not_created(tmp_path):
     session = LocalSession(tmp_path)
@@ -181,6 +189,7 @@ def test_missing_deliverable_is_reported_not_created(tmp_path):
     assert not Path(missing).exists(), "a placeholder must never be written"
     assert orchestrator.missing_deliverables == [missing]
     assert "missing" in final
+    assert "answer.csv" not in "\n".join(session.logs)
 
 
 def test_early_stop_triggers_one_repair_round(tmp_path):
@@ -230,3 +239,59 @@ def test_failed_model_call_does_not_abort(tmp_path):
 
     final = asyncio.run(orchestrator.run("do work"))
     assert "Finished after a retry" in final
+    assert "429 rate limited" not in "\n".join(session.logs)
+
+
+def test_serve_does_not_log_instruction_or_exception_text(monkeypatch):
+    import serve
+
+    class FakeSession:
+        instruction = "CONFIDENTIAL TASK INSTRUCTION 12345"
+        final_message = ""
+        telemetry = None
+
+        def __init__(self):
+            self.logs: list[str] = []
+
+        async def log(self, text: str) -> None:
+            self.logs.append(text)
+
+    class Boom:
+        def __init__(self, **kwargs):
+            pass
+
+        async def run(self, instruction):
+            raise RuntimeError("SECRET TASK CONTENT 67890")
+
+    monkeypatch.setattr(serve, "EngineeringOrchestrator", Boom)
+    session = FakeSession()
+    final = asyncio.run(serve.solve(session))
+
+    joined = "\n".join(session.logs) + "\n" + final
+    assert "CONFIDENTIAL TASK INSTRUCTION" not in joined
+    assert "SECRET TASK CONTENT" not in joined
+    assert "RuntimeError" in final
+
+
+def test_phase3_registers_every_revision_and_hides_names(tmp_path):
+    (tmp_path / "spec_rev1.txt").write_text("first revision text\n")
+    (tmp_path / "spec_rev2.txt").write_text("second revision text\n")
+    session = LocalSession(tmp_path)
+    orchestrator = EngineeringOrchestrator(model="scripted", session=session)
+    first = str(tmp_path / "spec_rev1.txt")
+    second = str(tmp_path / "spec_rev2.txt")
+    orchestrator.inventory = [
+        {"path": first, "rel": "spec_rev1.txt", "size": 20,
+         "type": "text", "relevance": "unknown", "extracted": False},
+        {"path": second, "rel": "spec_rev2.txt", "size": 21,
+         "type": "text", "relevance": "unknown", "extracted": False},
+    ]
+
+    evidence = asyncio.run(orchestrator._phase3_evidence())
+
+    assert len(evidence) == 2
+    assert {r.file_path for r in orchestrator.revision_intel.revisions} == {first, second}
+    joined_logs = "\n".join(session.logs)
+    assert "spec_rev1.txt" not in joined_logs
+    assert "spec_rev2.txt" not in joined_logs
+    assert "Evidence extraction: 2 file(s) read, 0 unreadable" in joined_logs
