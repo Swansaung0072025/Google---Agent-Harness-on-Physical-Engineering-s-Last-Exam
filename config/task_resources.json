@@ -1,5 +1,208 @@
 {
   "schema": 1,
-  "note": "Optional exact per-task values read from each task's task.toml [environment] cpus and memory_mb, and whether it uses a world image. Tasks without an entry use the official upper bounds from google-research/ple 40357c9 eval/README.md. Runtime eligibility is checked separately: every official dev task has time_limit_min 360 (eval_shards.py), and a runner with a lower maximum job time can only run a time-limited experiment. Do not guess values.",
-  "tasks": {}
+  "source": {
+    "dataset": "google/physical-engineerings-last-exam",
+    "dataset_revision": "a10b6d1b56534e2b029615b9df903e13d0a20ad7",
+    "workflow_run_id": 52768738923,
+    "workflow_run_url": "https://github.com/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam/actions/runs/52768738923",
+    "workflow_commit": "1e7f30443874eaf081c5d015a7313d56d7843779",
+    "extracted_task_toml_count": 29
+  },
+  "note": "Exact [environment] cpus, memory_mb, and optional storage_mb values read from all 29 task.toml files in the recorded dataset revision. grading mirrors scripts/eval_shards.py; world is true for rubric tasks and false for checks/checks-judge according to scripts/check_runner_resources.py. Do not alter values to force a runner PASS.",
+  "tasks": {
+    "backfeed-energization-reply": {
+      "cpus": 4,
+      "memory_mb": 12288,
+      "world": true,
+      "grading": "rubric"
+    },
+    "cooling-water-flush-plan": {
+      "cpus": 4,
+      "memory_mb": 8192,
+      "world": false,
+      "grading": "checks"
+    },
+    "data-center-site-model": {
+      "cpus": 2,
+      "memory_mb": 4096,
+      "storage_mb": 10240,
+      "world": false,
+      "grading": "checks"
+    },
+    "data-hall-device-takeoff": {
+      "cpus": 4,
+      "memory_mb": 8192,
+      "world": false,
+      "grading": "checks"
+    },
+    "data-hall-mep-routing-offset": {
+      "cpus": 2,
+      "memory_mb": 4096,
+      "storage_mb": 10240,
+      "world": false,
+      "grading": "checks"
+    },
+    "data-hall-mep-routing": {
+      "cpus": 2,
+      "memory_mb": 4096,
+      "storage_mb": 10240,
+      "world": false,
+      "grading": "checks"
+    },
+    "division-26-specifications": {
+      "cpus": 4,
+      "memory_mb": 8192,
+      "world": false,
+      "grading": "checks"
+    },
+    "emergency-spillway-check": {
+      "cpus": 2,
+      "memory_mb": 8192,
+      "storage_mb": 10240,
+      "world": true,
+      "grading": "rubric"
+    },
+    "engineers-estimate-check": {
+      "cpus": 2,
+      "memory_mb": 4096,
+      "storage_mb": 10240,
+      "world": true,
+      "grading": "rubric"
+    },
+    "eor-review-corrections": {
+      "cpus": 4,
+      "memory_mb": 8192,
+      "storage_mb": 10240,
+      "world": false,
+      "grading": "checks-judge"
+    },
+    "fill-compaction-acceptance": {
+      "cpus": 2,
+      "memory_mb": 8192,
+      "storage_mb": 10240,
+      "world": true,
+      "grading": "rubric"
+    },
+    "fire-solve-convergence": {
+      "cpus": 2,
+      "memory_mb": 8192,
+      "storage_mb": 10240,
+      "world": true,
+      "grading": "rubric"
+    },
+    "fire-test-validation-memo": {
+      "cpus": 2,
+      "memory_mb": 4096,
+      "storage_mb": 10240,
+      "world": true,
+      "grading": "rubric"
+    },
+    "footing-settlement-verification": {
+      "cpus": 2,
+      "memory_mb": 8192,
+      "storage_mb": 10240,
+      "world": true,
+      "grading": "rubric"
+    },
+    "foundation-strategy": {
+      "cpus": 4,
+      "memory_mb": 8192,
+      "storage_mb": 10240,
+      "world": false,
+      "grading": "checks-judge"
+    },
+    "frame-extension-method": {
+      "cpus": 4,
+      "memory_mb": 8192,
+      "storage_mb": 10240,
+      "world": false,
+      "grading": "checks"
+    },
+    "heat-rejection-life-cycle-cost": {
+      "cpus": 4,
+      "memory_mb": 8192,
+      "world": false,
+      "grading": "checks"
+    },
+    "landscape-sheet-revision": {
+      "cpus": 2,
+      "memory_mb": 4096,
+      "storage_mb": 10240,
+      "world": true,
+      "grading": "rubric"
+    },
+    "les-mesh-resolution": {
+      "cpus": 2,
+      "memory_mb": 8192,
+      "storage_mb": 10240,
+      "world": true,
+      "grading": "rubric"
+    },
+    "lv-cable-sizing": {
+      "cpus": 4,
+      "memory_mb": 8192,
+      "storage_mb": 10240,
+      "world": false,
+      "grading": "checks-judge"
+    },
+    "mv-conveyance-study": {
+      "cpus": 4,
+      "memory_mb": 8192,
+      "world": false,
+      "grading": "checks"
+    },
+    "permission-to-operate-memo": {
+      "cpus": 4,
+      "memory_mb": 12288,
+      "storage_mb": 10240,
+      "world": true,
+      "grading": "rubric"
+    },
+    "pre-application-capacity-response": {
+      "cpus": 4,
+      "memory_mb": 12288,
+      "storage_mb": 10240,
+      "world": true,
+      "grading": "rubric"
+    },
+    "roof-deck-design": {
+      "cpus": 4,
+      "memory_mb": 8192,
+      "world": false,
+      "grading": "checks"
+    },
+    "seismic-diaphragm-shear": {
+      "cpus": 4,
+      "memory_mb": 8192,
+      "world": false,
+      "grading": "checks"
+    },
+    "shoring-design-verification": {
+      "cpus": 2,
+      "memory_mb": 8192,
+      "storage_mb": 10240,
+      "world": true,
+      "grading": "rubric"
+    },
+    "solar-supplemental-review": {
+      "cpus": 4,
+      "memory_mb": 12288,
+      "storage_mb": 10240,
+      "world": true,
+      "grading": "rubric"
+    },
+    "solar-witness-test-package": {
+      "cpus": 4,
+      "memory_mb": 12288,
+      "storage_mb": 10240,
+      "world": true,
+      "grading": "rubric"
+    },
+    "wind-diaphragm-shear": {
+      "cpus": 4,
+      "memory_mb": 8192,
+      "world": false,
+      "grading": "checks"
+    }
+  }
 }
