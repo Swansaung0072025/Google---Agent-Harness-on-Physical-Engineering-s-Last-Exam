@@ -13,7 +13,7 @@ totals or failure counts.
 |-------|--------|
 | `pytest tests/` | Passed locally after the CircleCI accounting correction (see commit log) |
 | `python scripts/smoke_local.py` (real server + fake evaluator) | PASS: done frame, deliverable written by the tool loop, logs and usage frames |
-| `submission.yaml` model | `google-cloud/claude-opus-5-5` (valid sponsored id) |
+| `submission.yaml` model | `google-cloud/gemini-4-neon` (valid sponsored id) |
 | `artifacts/` | Not generated (needs Docker + HF_TOKEN) |
 | `kit check` / `kit artifacts` | Not run here (needs Docker) |
 | Writeup figures | One: `writeup/figures/architecture.svg`, plus the cover. No result figures until a dev run exists |
@@ -39,7 +39,7 @@ totals or failure counts.
   letter `v`.
 - Tests: 145 passed locally (6 new tests in 4a5f8fb plus 1 in the review fix).
   Official `kit validate` on this repo: `ok: ple-engineering-agent,
-  google-cloud/claude-opus-5-5 (Claude Opus 5.5); egress none`. Local smoke
+  google-cloud/gemini-4-neon (Gemini 4 Neon); egress none`. Local smoke
   test and CircleCI validator pass. No model call and no real evaluation were
   run.
 
