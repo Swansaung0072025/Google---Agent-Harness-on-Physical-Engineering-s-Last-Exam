@@ -17,7 +17,7 @@ on:
         required: true
         default: 'dry-run'
         type: choice
-        options: [dry-run, probe, disk-audit, pre-baseline, eval-single, eval-shard, submission-check]
+        options: [dry-run, probe, disk-audit, extract-resources, pre-baseline, eval-single, eval-shard, submission-check]
       task_id:
         description: 'Task ID for eval-single'
         required: false
@@ -982,6 +982,68 @@ jobs:
         env:
           MODEL_PROXY_URL: http://localhost:4000
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
+
+  # ---------------------------------------------------------------------------
+  # EXTRACT-RESOURCES: read each task's task.toml [environment] cpus and
+  # memory_mb from the gated Hugging Face dataset. Needed to know which tasks
+  # fit a 4-CPU / 15.7 GB runner. Does not run any task or model call.
+  # ---------------------------------------------------------------------------
+  extract-resources:
+    if: github.event.inputs.stage == 'extract-resources'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: astral-sh/setup-uv@v4
+      - name: Download task.toml files from the HF dataset
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          uv run --no-project --with huggingface-hub python - <<'PY'
+          import os
+          from huggingface_hub import snapshot_download, HfApi
+          repo = "google/physical-engineerings-last-exam"
+          token = os.environ.get("HF_TOKEN") or None
+          rev = HfApi().repo_info(repo, repo_type="dataset", token=token).sha
+          print("REVISION:", rev)
+          snapshot_download(
+              repo_id=repo,
+              repo_type="dataset",
+              revision=rev,
+              local_dir="/tmp/hf-tasks",
+              token=token,
+              allow_patterns=["tasks/*/task.toml"],
+          )
+          print("DOWNLOAD_OK")
+          PY
+      - name: Print all task.toml files
+        run: |
+          echo "===== TASK.TOML DUMP ====="
+          for f in /tmp/hf-tasks/tasks/*/task.toml; do
+            echo "----- $f -----"
+            cat "$f"
+            echo
+          done
+      - name: Extract resource summary
+        run: |
+          python3 - <<'PY'
+          import glob, os, json
+          try:
+              import tomllib
+          except ImportError:
+              import tomli as tomllib
+          rows = []
+          for f in sorted(glob.glob("/tmp/hf-tasks/tasks/*/task.toml")):
+              tid = os.path.basename(os.path.dirname(f))
+              with open(f, "rb") as fh:
+                  data = tomllib.load(fh)
+              env = data.get("environment", {}) or {}
+              rows.append({"task": tid, "environment": env, "top_keys": list(data.keys())})
+          print("===== RESOURCE_JSON =====")
+          print(json.dumps(rows, indent=2, default=str))
+          PY
 
   disk-audit:
     if: github.event.inputs.stage == 'disk-audit'
