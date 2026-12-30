@@ -159,6 +159,69 @@ def test_github_runner_selection_ignores_circleci_entries(capsys):
     assert "Configured runner labels: ubuntu-latest" in out
 
 
+def test_credit_math_uses_the_resource_class_rate():
+    # 400,000 credits at 5 credits/min (small Docker) = 80,000 min.
+    small = validate_module.credit_budget(400000, 5, 60)
+    assert small["minutes"] == 80000
+    assert small["full_jobs"] == 1333
+    # 400,000 credits at 20 credits/min (Linux VM Large) = 20,000 min.
+    large = validate_module.credit_budget(400000, 20, 60)
+    assert large["minutes"] == 20000
+    assert large["full_jobs"] == 333
+    # Free plan 30,000 credits at 20 credits/min = 1,500 min.
+    free = validate_module.credit_budget(30000, 20, 60)
+    assert free["minutes"] == 1500
+    assert free["full_jobs"] == 25
+    runner = _circleci_runner()
+    assert runner["open_source_credits_per_month"] == 400000
+    assert runner["open_source_minutes_docker_small"] == 80000
+    assert runner["open_source_minutes_linuxvm_large"] == 20000
+    assert runner["open_source_full_60min_jobs_large"] == 333
+    assert runner["free_plan_credits_per_month"] == 30000
+    assert runner["open_source_credits_activated"] is False
+
+
+def test_circleci_config_makes_no_model_calls_and_installs_test_deps():
+    text = CONFIG.read_text(encoding="utf-8")
+    for token in validate_module.FORBIDDEN_COMMAND_TOKENS:
+        assert token not in text, token
+    assert "-r requirements.txt" in text
+    assert "pyyaml pytest" in text
+    assert "usage.txt" in text
+    # No secrets are requested from the CircleCI project settings.
+    assert "context:" not in CONFIG.read_text(encoding="utf-8")
+
+
+def test_circleci_validator_rejects_model_call(tmp_path):
+    import yaml
+
+    bad = _config()
+    for step in bad["jobs"]["verify"]["steps"]:
+        if isinstance(step, dict) and isinstance(step.get("run"), dict):
+            if step["run"].get("name") == "Validate workflow and harness configs":
+                step["run"]["command"] += "\ncurl -H \"Authorization: Bearer $MODEL_API_KEY\" http://localhost:4000/health\n"
+    path = tmp_path / "config.yml"
+    path.write_text(yaml.safe_dump(bad), encoding="utf-8")
+    results = validate_module.validate(path, RUNNERS)
+    failed = [message for ok, message in results if not ok]
+    assert any("MODEL_API_KEY" in message for message in failed)
+    assert any("localhost:4000" in message for message in failed)
+
+
+def test_circleci_validator_rejects_wrong_credit_figures(tmp_path):
+    import yaml
+
+    config = json.loads(RUNNERS.read_text(encoding="utf-8"))
+    runner = next(r for r in config["runners"] if r["platform"] == "circleci")
+    runner["open_source_minutes_linuxvm_large"] = 80000
+    runner["open_source_full_60min_jobs_large"] = 1333
+    path = tmp_path / "runners.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    results = validate_module.validate(CONFIG, path)
+    failed = [message for ok, message in results if not ok]
+    assert any("20,000 min" in message for message in failed)
+
+
 def test_github_workflow_is_unchanged_and_has_no_circleci_paid_runner():
     import yaml
 

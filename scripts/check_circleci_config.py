@@ -11,6 +11,11 @@ Checks (each prints PASS or FAIL; exit 1 on any FAIL):
 - the workflow uses a serial group, so two pipelines do not run at once;
 - no job runs the official PLE evaluation (`eval/run.py`), because the Free
   plan job limit (1 hour) is below the official 360-minute task limit;
+- no job makes a model API call or uses model, GCP or HF credentials;
+- dependency install includes the pinned requirements and pytest;
+- the credit math is reported at the correct class rate: 400,000 credits at
+  5 credits/min = 80,000 min (small Docker), at 20 credits/min = 20,000 min
+  (Linux VM Large) = about 333 full 60-minute jobs;
 - results are stored with `store_artifacts`.
 
 Usage:
@@ -31,6 +36,32 @@ DEFAULT_RUNNERS = ROOT / "config" / "runners.json"
 # Linux VM / Remote Docker (x86) classes listed as available on the Free plan
 # in the CircleCI pricing matrix (2026-12-30).
 FREE_PLAN_CLASSES = {"medium", "large"}
+
+
+# Model and cloud credentials must not appear in this free verification job.
+FORBIDDEN_COMMAND_TOKENS = (
+    "MODEL_PROXY",
+    "MODEL_BASE_URL",
+    "MODEL_API_KEY",
+    "localhost:4000",
+    "model_proxy",
+    "VERTEXAI",
+    "gcloud auth",
+    "HF_TOKEN",
+)
+
+
+def credit_budget(credits: int, credits_per_minute: int, job_minutes: int = 60) -> dict:
+    """Return minutes and full jobs that a credit amount buys at one rate."""
+    if credits_per_minute <= 0:
+        raise ValueError("credits_per_minute must be positive")
+    minutes = credits / credits_per_minute
+    return {
+        "credits": credits,
+        "credits_per_minute": credits_per_minute,
+        "minutes": minutes,
+        "full_jobs": int(minutes // job_minutes),
+    }
 
 
 def load_yaml(path: Path):
@@ -111,6 +142,28 @@ def validate(config_path: Path = DEFAULT_CONFIG, runners_path: Path = DEFAULT_RU
             runner.get("credits_per_minute") == 20,
             "CircleCI Linux VM large costs 20 credits/min",
         )
+        os_budget = credit_budget(
+            int(runner.get("open_source_credits_per_month", 0)),
+            int(runner.get("credits_per_minute", 1)),
+            int(runner.get("max_job_minutes", 60)),
+        )
+        check(
+            os_budget["minutes"] == 20000
+            and runner.get("open_source_minutes_linuxvm_large") == 20000
+            and os_budget["full_jobs"] == 333
+            and runner.get("open_source_full_60min_jobs_large") == 333,
+            "400,000 open-source credits at 20 credits/min = 20,000 min = 333 full 60-minute jobs",
+        )
+        check(
+            runner.get("open_source_minutes_docker_small") == 80000
+            and credit_budget(400000, 5, 60)["minutes"] == 80000,
+            "80,000 minutes is the 5 credits/min small Docker figure, not Linux VM Large",
+        )
+        check(
+            runner.get("free_plan_credits_per_month") == 30000
+            and credit_budget(30000, 20, 60)["minutes"] == 1500,
+            "Free plan 30,000 credits at 20 credits/min = 1,500 min",
+        )
 
     rendered = config_path.read_text(encoding="utf-8")
     check("eval/run.py" not in rendered, "config does not run official PLE evaluation")
@@ -151,8 +204,16 @@ def validate(config_path: Path = DEFAULT_CONFIG, runners_path: Path = DEFAULT_RU
         ("scripts/check_circleci_config.py", "CircleCI config validation step"),
         ("scripts/classify_tasks.py", "resource classification step"),
         ("sha256sum", "artifact integrity check step"),
+        ("-r requirements.txt", "pinned requirements install"),
+        ("pyyaml pytest", "test dependency install"),
     ):
         check(needle in run_text, f"config has a {label}")
+
+    for token in FORBIDDEN_COMMAND_TOKENS:
+        check(
+            token not in run_text,
+            f"job steps do not use model or cloud credential token '{token}'",
+        )
 
     for step in steps:
         if isinstance(step, dict) and "no_output_timeout" in step:

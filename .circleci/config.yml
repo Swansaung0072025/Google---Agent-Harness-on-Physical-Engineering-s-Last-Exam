@@ -28,6 +28,7 @@ jobs:
           name: Environment diagnostics
           command: |
             mkdir -p /tmp/circleci-results
+            date -u +%s > /tmp/circleci-results/start_epoch.txt
             {
               echo "=== Runner ==="
               echo "Platform: CircleCI machine executor, resource_class: large"
@@ -117,9 +118,22 @@ jobs:
               echo "artifacts/: ABSENT (no eval run has produced artifacts yet)" \
                 > /tmp/circleci-results/artifacts-files.txt
             fi
+            END_EPOCH=$(date -u +%s)
+            START_EPOCH=$(cat /tmp/circleci-results/start_epoch.txt)
+            ELAPSED=$((END_EPOCH - START_EPOCH))
+            MINUTES=$(( (ELAPSED + 59) / 60 ))
+            ESTIMATED_CREDITS=$((MINUTES * 20))
+            {
+              echo "CircleCI job: verify, resource_class: large (4 vCPU, 15 GB RAM, 150 GB disk)"
+              echo "Elapsed seconds: $ELAPSED (rounded up to $MINUTES billed minutes)"
+              echo "Estimated credits at 20 credits/min: $ESTIMATED_CREDITS"
+              echo "Expected charge: USD 0.00 on the Free plan"
+              echo "Exact usage and remaining allowance: CircleCI Plan Overview page"
+            } > /tmp/circleci-results/usage.txt
+            cat /tmp/circleci-results/usage.txt
             tar -czf /tmp/circleci-results/checkpoint.tar.gz \
               -C /tmp/circleci-results environment.txt measured.txt checks.txt \
-              classify-circleci.txt classify-github.txt
+              classify-circleci.txt classify-github.txt usage.txt
             ls -la /tmp/circleci-results
       - store_artifacts:
           path: /tmp/circleci-results

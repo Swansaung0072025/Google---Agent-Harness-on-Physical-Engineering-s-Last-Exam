@@ -28,10 +28,15 @@
       "docker": true,
       "max_job_minutes": 60,
       "credits_per_minute": 20,
-      "cost": "USD 0 on the Free plan: 30,000 credits/month; open-source projects can ask for up to 400,000 credits/month on Linux, Arm and Docker",
+      "free_plan_credits_per_month": 30000,
+      "open_source_credits_per_month": 400000,
+      "open_source_minutes_docker_small": 80000,
+      "open_source_minutes_linuxvm_large": 20000,
+      "open_source_full_60min_jobs_large": 333,
+      "cost": "USD 0 on the Free plan: 30,000 credits/month. Open-source allowance: up to 400,000 credits/month on Linux, Arm and Docker = 80,000 min at the 5 credits/min small Docker class, or 20,000 min at 20 credits/min Linux VM Large (about 333 full 60-minute jobs).",
       "open_source_credits_activated": false,
-      "source": "CircleCI pricing page (2026-12-30): Free plan matrix shows Linux VM / Remote Docker (x86) Large as available; Linux VM docs: large = 4 vCPUs, 15 GB RAM, 150 GB disk; price list: 20 credits/min; configuration reference: Free plan maximum job runtime is 1 hour",
-      "notes": "The resource class and its Free-plan availability are confirmed from official CircleCI pages. This repository is not connected to CircleCI, no CircleCI organization exists for it, and the 400,000 open-source credit allowance is not activated. The 1-hour job limit is below the official 360-minute task limit, so CircleCI cannot run an official full-budget PLE task. No CircleCI job has run yet."
+      "source": "CircleCI pricing page, price list, open-source page, Linux VM docs and configuration reference (2026-12-30): Free plan matrix shows Linux VM / Remote Docker (x86) Large as available; large = 4 vCPUs, 15 GB RAM, 150 GB disk; 20 credits/min; Free plan maximum job runtime is 1 hour; open-source plan gives up to 400,000 credits/month for Linux, Arm and Docker builds",
+      "notes": "The resource class, its Free-plan availability and the 400,000 open-source credit limit are confirmed from official CircleCI pages. This repository is not connected to CircleCI, no CircleCI organization exists for it, and no entitlement has been verified in an account. The old 80,000-minute figure is for the 5 credits/min small Docker class, not Linux VM Large. The 1-hour job limit is below the official 360-minute task limit, so CircleCI cannot run an official full-budget PLE task. No CircleCI job has run yet."
     }
   ]
 }

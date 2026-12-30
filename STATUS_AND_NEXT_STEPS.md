@@ -11,7 +11,7 @@ totals or failure counts.
 
 | Check | Result |
 |-------|--------|
-| `pytest tests/` | 132 passed (local, after CircleCI expansion) |
+| `pytest tests/` | Passed locally after the CircleCI accounting correction (see commit log) |
 | `python scripts/smoke_local.py` (real server + fake evaluator) | PASS: done frame, deliverable written by the tool loop, logs and usage frames |
 | `submission.yaml` model | `google-cloud/claude-opus-5-5` (valid sponsored id) |
 | `artifacts/` | Not generated (needs Docker + HF_TOKEN) |
@@ -37,15 +37,30 @@ State: local only. No push, no dispatch, no CircleCI run. Gates did not change.
 ### Verified CircleCI facts (2026-12-30, official pages)
 
 - Free plan: 30,000 credits/month, 5 active users, 30 concurrent job runs,
-  2 GB storage, 1 GB network. Free-plan matrix lists Linux VM / Remote
-  Docker (x86) Large as available. Price list: Large = 4 vCPU, 15 GB RAM,
-  150 GB disk, 20 credits/min. Configuration reference: Free maximum job
-  runtime is 1 hour.
-- Open source: Free-plan organizations can ask for up to 400,000
-  credits/month (about 80,000 build minutes) on Linux, Arm and Docker.
-  Eligibility rules and activation are not verified. Not activated.
-- Not verified: whether the Free plan needs a payment method; this
-  repository's CircleCI eligibility; actual free-plan credit use.
+  2 GB storage, 1 GB network. Pricing page Free card: no credit card
+  required. Free-plan matrix lists Linux VM / Remote Docker (x86) Large as
+  available. Price list: Large = 4 vCPU, 15 GB RAM, 150 GB disk,
+  20 credits/min. Configuration reference: Free maximum job runtime is
+  1 hour.
+- Open source: the CircleCI open-source page says organizations on its
+  open-source plan get up to 400,000 credits/month for Linux, Arm and Docker
+  builds. The pages read do not say a separate manual request is always
+  required, and do not state the exact activation path. Not verified in an
+  account and not activated.
+- Not verified: this repository's CircleCI eligibility, whether the 400,000
+  credits arrive automatically after connecting, what happens when free
+  credits run out, and actual credit use.
+
+### Credit math (corrected)
+
+| Allowance | Rate | Minutes | Full 60-minute jobs |
+|---|---|---|---|
+| 400,000 credits/month (open source) | 5 credits/min (small Docker) | 80,000 | 1,333 |
+| 400,000 credits/month (open source) | 20 credits/min (Linux VM Large) | 20,000 (333.3 h) | 333 |
+| 30,000 credits/month (Free default) | 20 credits/min (Linux VM Large) | 1,500 (25 h) | 25 |
+
+The advertised 80,000 minutes is for the 5 credits/min small Docker class.
+Do not report it as Linux VM Large time.
 
 ### New optional CircleCI config
 
@@ -77,11 +92,32 @@ infrastructure, and the 60-min limit fails runtime for all 29. A small task
 with exact values can pass infrastructure but still fails runtime. No task
 is fully supported for an official run on CircleCI Free.
 
+### Other free platforms checked
+
+None is confirmed to meet 6+ CPUs, 16.25+ GB RAM, 30+ GB disk, Docker and
+6-hour jobs with no card. GitHub Codespaces: 120 core-hours and 15 GB-month
+on GitHub Free, billed beyond the quota (GitHub Docs). GitLab Free: 400
+compute minutes/month, no card (pricing page). Hugging Face Spaces: free CPU
+Basic is 2 vCPU / 16 GB; 8 vCPU / 32 GB costs USD 22/month. Oracle Cloud
+Always Free lists Arm Ampere A1 and Block Volume, needs a card for identity
+checks, may suspend idle accounts after 30 days, and the USD 300 trial is
+promotional and excluded; exact shape limits were not in the page text read.
+Kaggle and Colab have no nested Docker. See `CLOUD_RUNNER_AUDIT.md`.
+
 ### Model and judge
 
 Still blocked. No free judge or non-billable route for the declared
 `google-cloud/claude-opus-5-5` is verified. A working generation test does
 not show the call is free.
+
+### CircleCI run status
+
+NOT RUN. No CircleCI organization exists for this repository and no job has
+run. First executable action: the owner connects the public repository to a
+CircleCI Free-plan organization with no payment information, records the
+credit balance in Plan Overview, then runs the `verify` job and reads the
+`circleci-results` artifacts, including `usage.txt`. Expected charge:
+USD 0.00. Stop if any card, upgrade or paid-usage prompt appears.
 
 ## Runner eligibility and global queue correction (after 5197947)
 
@@ -146,9 +182,10 @@ and the runner checks.
 - GitHub Actions standard public runner: USD 0. This is the only platform
   wired into the workflow.
 - CircleCI pricing page: open-source projects can get up to 400,000 credits
-  per month (about 80,000 build minutes on Linux, Arm and Docker). Eligibility
-  of this repository and the free Docker resource-class limits are not
-  confirmed, and no CircleCI config has run.
+  per month on Linux, Arm and Docker. That is 80,000 minutes only at the
+  5 credits/min small Docker class; at 20 credits/min for Linux VM Large it
+  is 20,000 minutes (about 333 full 60-minute jobs). See the corrected credit
+  math above. No CircleCI config has run.
 - Kaggle Notebooks and Google Colab Free: no nested Docker for the official
   PLE evaluator. Colab FAQ confirms free use with up to 12-hour sessions
   depending on availability. They are for non-Docker experiments only.

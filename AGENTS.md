@@ -84,8 +84,10 @@ task has a 360-minute time limit. CircleCI therefore fixes only the disk
 problem. It is valid for diagnostics and time-limited experiments, not for an
 official full-budget PLE task. The optional `.circleci/config.yml` runs only
 verification and does not run `eval/run.py`. The repository is not connected
-to CircleCI, and the 400,000-credit open-source allowance is not activated.
-See `CLOUD_RUNNER_AUDIT.md`.
+to CircleCI, and the 400,000-credit open-source allowance is not verified.
+At 20 credits/min for Linux VM Large, 400,000 credits buy 20,000 minutes
+(about 333 full 60-minute jobs); 80,000 minutes is the 5 credits/min small
+Docker figure. See `CLOUD_RUNNER_AUDIT.md`.
 
 **Gate A — dry-run.** Job green; `submission.yaml`, `serve.py`, `harness.py`,
 `LICENSE`, `requirements.txt` all `OK`; all five secrets `SET`; final line
