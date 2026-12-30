@@ -1,9 +1,15 @@
-"""Tests for the eval pipeline concurrency design.
+"""Tests for the eval pipeline concurrency and runner design.
 
-GitHub keeps one running and one pending run per concurrency group, and a new
-pending run replaces the older pending run. A shared group for every stage
-would cancel queued eval runs. These tests pin the fix: a group per stage and
-target, and one bounded matrix run for eval-shard.
+GitHub allows one running job and, by default, one pending job per concurrency
+group; a new pending job replaces the older pending job. These tests pin the
+design that keeps every task result:
+
+- one job-level lock per task id, shared by eval-single and eval-shard;
+- queue: max so up to 100 pending jobs wait instead of being replaced;
+- cancel-in-progress: false so a running task is never canceled;
+- no workflow-level group keyed by shard_tasks, because two overlapping
+  batches would get different keys and could run the same task twice;
+- fail-fast: false, and overwrite: true so a rerun can replace its artifact.
 """
 
 import importlib.util
@@ -41,15 +47,69 @@ def _steps(job_name):
     return _workflow()["jobs"][job_name]["steps"]
 
 
-def test_concurrency_group_is_not_shared_by_every_stage():
-    concurrency = _workflow()["concurrency"]
-    group = concurrency["group"]
-    assert concurrency["cancel-in-progress"] is False
-    # A pending run replaces an older pending run in the same group, so the
-    # group must change with the stage and with what the run targets.
-    assert "github.event.inputs.stage" in group
-    assert "github.event.inputs.task_id" in group
-    assert "github.event.inputs.shard_tasks" in group
+def _render_group(template, **values):
+    """Replace the workflow expressions the locks use and return the group."""
+    out = template
+    for name, value in values.items():
+        out = out.replace(f"${{{{ github.event.inputs.{name} }}}}", value)
+        out = out.replace(f"${{{{ matrix.{name} }}}}", value)
+    assert "${{" not in out, out
+    return out
+
+
+def _single_group(task):
+    group = _workflow()["jobs"]["eval-single"]["concurrency"]["group"]
+    return _render_group(group, task_id=task)
+
+
+def _shard_group(task):
+    group = _workflow()["jobs"]["eval-shard"]["concurrency"]["group"]
+    return _render_group(group, task=task)
+
+
+def test_task_locks_are_job_level_shared_and_use_queue_max():
+    workflow = _workflow()
+    # A workflow-level group cannot lock each task of a batch by itself.
+    assert "concurrency" not in workflow
+    for job_name, task_key in (
+        ("eval-single", "github.event.inputs.task_id"),
+        ("eval-shard", "matrix.task"),
+    ):
+        lock = workflow["jobs"][job_name]["concurrency"]
+        assert lock["cancel-in-progress"] is False
+        assert lock["queue"] == "max"
+        assert lock["group"] == f"ple-task-${{{{ {task_key} }}}}"
+
+
+def test_eval_single_and_eval_shard_share_the_lock_for_one_task():
+    assert _single_group("roof-deck-design") == "ple-task-roof-deck-design"
+    assert _shard_group("roof-deck-design") == "ple-task-roof-deck-design"
+    assert _single_group("roof-deck-design") == _shard_group("roof-deck-design")
+
+
+def test_overlapping_batches_lock_the_shared_task_to_the_same_group():
+    known = plan.known_tasks()
+    batch_a = plan.plan("roof-deck-design,lv-cable-sizing", known)["task"]
+    batch_b = plan.plan("roof-deck-design,foundation-strategy", known)["task"]
+    groups_a = {task: _shard_group(task) for task in batch_a}
+    groups_b = {task: _shard_group(task) for task in batch_b}
+    # The shared task has one group across both batches.
+    assert groups_a["roof-deck-design"] == groups_b["roof-deck-design"]
+    # Tasks that are not shared have different groups.
+    assert groups_a["lv-cable-sizing"] != groups_b["foundation-strategy"]
+
+
+def test_two_full_set_dispatches_lock_each_task_separately_and_keep_pending():
+    known = plan.known_tasks()
+    tasks = plan.plan(",".join(known), known)["task"]
+    groups = [_shard_group(task) for task in tasks]
+    assert len(tasks) == 29
+    assert len(set(groups)) == 29
+    # The same task in a second dispatch maps to the same group.
+    assert [_shard_group(task) for task in tasks] == groups
+    # queue: max allows up to 100 pending jobs, more than two full dev sets.
+    for job_name in ("eval-single", "eval-shard"):
+        assert _workflow()["jobs"][job_name]["concurrency"]["queue"] == "max"
 
 
 def test_eval_shard_is_a_bounded_matrix_of_one_task_jobs():
@@ -70,16 +130,53 @@ def test_eval_shard_jobs_run_one_matrix_task_and_keep_the_budget():
     assert '--tasks "$TASK_ID"' in run_step["run"]
 
 
-def test_eval_shard_artifacts_are_named_by_task():
-    names = [
-        s["with"]["name"]
-        for s in _steps("eval-shard")
+def test_eval_artifacts_are_named_by_task_and_reruns_overwrite_them():
+    for job_name in ("eval-single", "eval-shard"):
+        uploads = [
+            s
+            for s in _steps(job_name)
+            if str(s.get("uses", "")).startswith("actions/upload-artifact")
+        ]
+        assert len(uploads) == 2, job_name
+        names = [s["with"]["name"] for s in uploads]
+        assert all("matrix.task" in n or "inputs.task_id" in n for n in names), names
+        assert all("github.run_id" not in n for n in names), names
+        assert all("github.run_attempt" not in n for n in names), names
+        assert len(names) == len(set(names))
+        for upload in uploads:
+            assert upload["with"]["overwrite"] is True, job_name
+            assert upload["with"]["retention-days"] == 30, job_name
+
+
+def test_probe_and_eval_jobs_run_on_the_chosen_runner():
+    workflow = _workflow()
+    # YAML 1.1 parses the unquoted key `on` as the boolean True.
+    triggers = workflow.get("on") or workflow.get(True)
+    runner_input = triggers["workflow_dispatch"]["inputs"]["runner"]
+    assert runner_input["default"] == "ubuntu-latest"
+    expression = "${{ github.event.inputs.runner || 'ubuntu-latest' }}"
+    for job_name in ("probe", "eval-single", "eval-shard"):
+        assert workflow["jobs"][job_name]["runs-on"] == expression, job_name
+
+
+def test_probe_measures_resources_and_fails_when_the_runner_is_too_small():
+    steps = _steps("probe")
+    measure = next(
+        s for s in steps if "scripts/check_runner_resources.py" in str(s.get("run", ""))
+    )
+    for flag in ("--cpus", "--ram-mb", "--disk-mb", "--docker-ok"):
+        assert flag in measure["run"]
+    assert "PROBE_EXIT" in measure["run"]
+    upload = next(
+        s
+        for s in steps
         if str(s.get("uses", "")).startswith("actions/upload-artifact")
-    ]
-    assert names, "eval-shard must upload artifacts"
-    assert all("matrix.task" in name for name in names), names
-    assert all("github.run_id" not in name for name in names), names
-    assert len(names) == len(set(names))
+    )
+    assert upload["if"] == "always()"
+    final = steps[-1]
+    assert final["if"] == "always()"
+    assert "Runner feasibility: PASSED" in final["run"]
+    assert "exit 1" in final["run"]
 
 
 def test_eval_plan_reports_the_matrix_from_the_plan_script():

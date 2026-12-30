@@ -34,6 +34,11 @@ on:
         description: 'Comma-separated run ids of eval stages to import artifacts/ from (submission-check)'
         required: false
         default: ''
+      runner:
+        description: 'Runner label for probe and evaluation jobs (use a larger runner label when the default runner is too small)'
+        required: false
+        default: 'ubuntu-latest'
+        type: string
 
 permissions:
   contents: read
@@ -41,16 +46,14 @@ permissions:
   # Read another run's artifacts for the submission-check import step.
   actions: read
 
-# GitHub keeps one running and one pending run per concurrency group, and a
-# new pending run replaces the older pending run. A single shared group would
-# therefore cancel queued work when several stages are dispatched. Key the
-# group by what the run targets, so different tasks never cancel each other.
-# A second dispatch of the same target waits, and replaces only an older
-# pending run of that same target (duplicate-run prevention).
-# eval-shard runs a bounded matrix inside one run (see max-parallel).
-concurrency:
-  group: ple-eval-${{ github.event.inputs.stage }}-${{ github.event.inputs.task_id }}-${{ github.event.inputs.shard_tasks }}
-  cancel-in-progress: false
+# Concurrency: each evaluation job locks one task with the group
+# ple-task-<task>. eval-single uses inputs.task_id; eval-shard uses
+# matrix.task, so both stages share the same lock for the same task. A lock
+# has cancel-in-progress: false and queue: max, which keeps up to 100 pending
+# jobs instead of replacing older pending work. There is no workflow-level
+# concurrency group: a key that includes shard_tasks gives two batches that
+# share a task different keys, so the shared task could run twice at once.
+# A matrix job lock is evaluated per matrix entry.
 
 env:
   PLE_REPO: https://github.com/google-research/ple.git
@@ -115,19 +118,44 @@ jobs:
 
   probe:
     if: github.event.inputs.stage == 'probe'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
-      - name: Resources
-        run: |
-          echo "CPUs: $(nproc)"
-          echo "RAM: $(free -m | awk '/^Mem:/{print $2}') MB"
-          echo "Disk: $(df -m / | awk 'NR==2{print $4}') MB free"
-          docker --version
-          docker info
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
+      - name: Measure runner resources
+        run: |
+          mkdir -p probe-results
+          CPUS=$(nproc)
+          RAM_MB=$(free -m | awk '/^Mem:/{print $2}')
+          DOCKER_OK=0
+          if docker info >/tmp/docker-info.txt 2>&1; then DOCKER_OK=1; fi
+          DOCKER_ROOT=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || echo /)
+          [ -d "$DOCKER_ROOT" ] || DOCKER_ROOT=/
+          DISK_MB=$(df -m "$DOCKER_ROOT" | awk 'NR==2{print $4}')
+          {
+            echo "=== Runner ==="
+            echo "Runner label: ${{ github.event.inputs.runner || 'ubuntu-latest' }}"
+            echo "=== CPU ==="
+            echo "$CPUS"
+            echo "=== RAM ==="
+            free -m | awk '/^Mem:/{print $2 " MB"}'
+            echo "=== DISK ($DOCKER_ROOT) ==="
+            df -h "$DOCKER_ROOT"
+            echo "=== DOCKER VERSION ==="
+            docker --version 2>&1 || true
+            echo "=== DOCKER INFO ==="
+            cat /tmp/docker-info.txt 2>/dev/null || true
+          } > probe-results/environment.txt
+          set +e
+          python3 scripts/check_runner_resources.py \
+            --cpus "$CPUS" --ram-mb "$RAM_MB" \
+            --disk-mb "$DISK_MB" --docker-ok "$DOCKER_OK" \
+            > probe-results/checks.txt
+          echo "PROBE_EXIT=$?" >> "$GITHUB_ENV"
+          set -e
+          cat probe-results/checks.txt
       - uses: astral-sh/setup-uv@v4
         with:
           version: "latest"
@@ -138,26 +166,28 @@ jobs:
       - run: |
           cd ${{ env.PLE_DIR }}
           uv run python -c "import kit; print('kit OK')"
-      - name: Capture environment
-        run: |
-          mkdir -p probe-results
-          {
-            echo "=== CPU ==="
-            nproc
-            echo "=== RAM ==="
-            free -m | awk '/^Mem:/{print $2 " MB"}'
-            echo "=== DISK ==="
-            df -m / | awk 'NR==2{print $4 " MB free"}'
-            echo "=== DOCKER VERSION ==="
-            docker --version
-            echo "=== DOCKER INFO ==="
-            docker info
-          } > probe-results/environment.txt
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: probe-results
-          path: probe-results/environment.txt
+          path: |
+            probe-results/environment.txt
+            probe-results/checks.txt
           retention-days: 30
+      - name: Report runner feasibility
+        if: always()
+        run: |
+          if [ ! -f probe-results/checks.txt ]; then
+            echo "ERROR: runner resource check did not run"
+            exit 1
+          fi
+          cat probe-results/checks.txt
+          if [ "${PROBE_EXIT:-1}" != "0" ]; then
+            echo "ERROR: this runner is too small for the largest PLE dev task."
+            echo "Use a larger GitHub-hosted runner or another authorized environment."
+            exit 1
+          fi
+          echo "Runner feasibility: PASSED"
 
   # ---------------------------------------------------------------------------
   # PRE-BASELINE: runs before any task execution and before artifacts exist.
@@ -186,7 +216,7 @@ jobs:
             echo "ERROR: GCP_PROJECT_ID is not set"
             exit 1
           fi
-          if ! echo "$GCP_WORKLOAD_IDENTITY_PROVIDER" | grep -qE '(^|/)projects/[0-9]+/'; then
+          if ! grep -qE '(^|/)projects/[0-9]+/' <<< "$GCP_WORKLOAD_IDENTITY_PROVIDER"; then
             echo "ERROR: WIF provider must use the Google Cloud project NUMBER, not the project ID"
             exit 1
           fi
@@ -259,7 +289,7 @@ jobs:
           # and keep the log for the health step to print when startup fails.
           nohup kit/model_proxy/start.sh > /tmp/proxy.log 2>&1 &
           # The first call downloads Python 3.11 and litellm, so allow 5 minutes.
-          for i in $(seq 1 150); do
+          for _ in $(seq 1 150); do
             curl -s -H "Authorization: Bearer $MODEL_PROXY_KEY" http://localhost:4000/health >/dev/null 2>&1 && { echo "Proxy process is answering"; break; }
             sleep 2
           done
@@ -267,7 +297,7 @@ jobs:
         env:
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
         run: |
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $MODEL_PROXY_KEY" http://localhost:4000/health 2>/dev/null || echo "000")
             if [ "$RESPONSE" = "200" ]; then
               echo "Proxy health: OK"
@@ -291,7 +321,7 @@ jobs:
             -d "$REQUEST" \
             --max-time 60)
           echo "Response: $RESPONSE"
-          if echo "$RESPONSE" | grep -q "choices"; then
+          if grep -q "choices" <<< "$RESPONSE"; then
             echo "Model generation test: PASSED ($MODEL_ID)"
           else
             echo "ERROR: Model generation test failed ($MODEL_ID)"
@@ -324,7 +354,7 @@ jobs:
         run: |
           PORT=8080 MODEL_NAME=startup-check /tmp/harness-venv/bin/python serve.py > harness-startup.log 2>&1 &
           SERVER_PID=$!
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if /tmp/harness-venv/bin/python -c 'import socket, sys; sys.exit(0 if socket.socket().connect_ex(("127.0.0.1", 8080)) == 0 else 1)'
             then
               echo "Harness startup: PASSED (port 8080 listening)"
@@ -340,7 +370,15 @@ jobs:
 
   eval-single:
     if: github.event.inputs.stage == 'eval-single'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.inputs.runner || 'ubuntu-latest' }}
+    # One task, one lock. eval-shard uses the same ple-task-<task> group for
+    # each matrix task, so the two stages never run the same task at once.
+    # queue: max keeps up to 100 pending jobs instead of replacing older
+    # pending work.
+    concurrency:
+      group: ple-task-${{ github.event.inputs.task_id }}
+      cancel-in-progress: false
+      queue: max
     # GitHub stops one hosted job at 360 min. 340 leaves 20 min for setup, the
     # same value as SHARD_JOB_LIMIT_MIN in scripts/eval_shards.py.
     timeout-minutes: 340
@@ -396,7 +434,7 @@ jobs:
           nohup kit/model_proxy/start.sh > /tmp/proxy.log 2>&1 &
           # /health requires the bearer key. The first start installs Python 3.11
           # and litellm, so allow 5 minutes.
-          for i in $(seq 1 150); do
+          for _ in $(seq 1 150); do
             CODE=$(curl -s -o /dev/null -w "%{http_code}" \
               -H "Authorization: Bearer $MODEL_PROXY_KEY" \
               http://localhost:4000/health 2>/dev/null || echo "000")
@@ -407,7 +445,7 @@ jobs:
         env:
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
         run: |
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             CODE=$(curl -s -o /dev/null -w "%{http_code}" \
               -H "Authorization: Bearer $MODEL_PROXY_KEY" \
               http://localhost:4000/health 2>/dev/null || echo "000")
@@ -425,11 +463,11 @@ jobs:
           TASK_ID: ${{ github.event.inputs.task_id }}
           RUN_TRIALS: ${{ github.event.inputs.run_trials }}
         run: |
-          if ! echo "$TASK_ID" | grep -qE '^[a-zA-Z0-9_-]+$'; then
+          if ! grep -qE '^[a-zA-Z0-9_-]+$' <<< "$TASK_ID"; then
             echo "ERROR: Invalid task_id format: $TASK_ID"
             exit 1
           fi
-          if ! echo "$RUN_TRIALS" | grep -qE '^[1-9][0-9]*$'; then
+          if ! grep -qE '^[1-9][0-9]*$' <<< "$RUN_TRIALS"; then
             echo "ERROR: run_trials must be a positive integer"
             exit 1
           fi
@@ -484,12 +522,15 @@ jobs:
       # Two artifacts. The one named eval-<task> holds only artifacts/ so its
       # zip root is the task folders, which submission-check merges directly.
       # The -logs one keeps the evidence that is not in the job log.
+      # overwrite: true lets a rerun of this job upload the same stable name
+      # instead of failing because an artifact of that name already exists.
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: eval-${{ github.event.inputs.task_id }}
           path: artifacts/
           if-no-files-found: warn
+          overwrite: true
           retention-days: 30
       - uses: actions/upload-artifact@v4
         if: always()
@@ -499,6 +540,7 @@ jobs:
             ${{ runner.temp }}/ple-run/results.json
             ${{ runner.temp }}/ple-run/attempt*/jobs/dev/*/agent/
           if-no-files-found: warn
+          overwrite: true
           retention-days: 30
 
   # Turns shard_tasks into the eval-shard matrix. Duplicate ids, unknown ids
@@ -524,13 +566,21 @@ jobs:
   eval-shard:
     needs: eval-plan
     if: github.event.inputs.stage == 'eval-shard'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.inputs.runner || 'ubuntu-latest' }}
+    # One lock per matrix task, shared with eval-single. Different batches
+    # that contain the same task use the same group, so that task runs one at
+    # a time. queue: max keeps up to 100 pending jobs. cancel-in-progress is
+    # false, so a running task is never canceled.
+    concurrency:
+      group: ple-task-${{ matrix.task }}
+      cancel-in-progress: false
+      queue: max
     # GitHub stops one hosted job at 360 min. 340 leaves 20 min for setup, the
     # same value as SHARD_JOB_LIMIT_MIN in scripts/eval_shards.py.
     timeout-minutes: 340
-    # One job per task. max-parallel bounds how many tasks run at once, so a
-    # full dev-set dispatch never starts 28 containers together. fail-fast is
-    # off so one failed task does not cancel the other tasks in the matrix.
+    # One job per task. max-parallel bounds how many tasks one run starts at
+    # once (each job has its own runner). fail-fast is off so one failed task
+    # does not cancel the other tasks in the matrix.
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -587,7 +637,7 @@ jobs:
           nohup kit/model_proxy/start.sh > /tmp/proxy.log 2>&1 &
           # /health requires the bearer key. The first start installs Python 3.11
           # and litellm, so allow 5 minutes.
-          for i in $(seq 1 150); do
+          for _ in $(seq 1 150); do
             CODE=$(curl -s -o /dev/null -w "%{http_code}" \
               -H "Authorization: Bearer $MODEL_PROXY_KEY" \
               http://localhost:4000/health 2>/dev/null || echo "000")
@@ -598,7 +648,7 @@ jobs:
         env:
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
         run: |
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             CODE=$(curl -s -o /dev/null -w "%{http_code}" \
               -H "Authorization: Bearer $MODEL_PROXY_KEY" \
               http://localhost:4000/health 2>/dev/null || echo "000")
@@ -616,11 +666,11 @@ jobs:
           TASK_ID: ${{ matrix.task }}
           RUN_TRIALS: ${{ github.event.inputs.run_trials }}
         run: |
-          if ! echo "$TASK_ID" | grep -qE '^[a-zA-Z0-9_-]+$'; then
+          if ! grep -qE '^[a-zA-Z0-9_-]+$' <<< "$TASK_ID"; then
             echo "ERROR: Invalid task_id format: $TASK_ID"
             exit 1
           fi
-          if ! echo "$RUN_TRIALS" | grep -qE '^[1-9][0-9]*$'; then
+          if ! grep -qE '^[1-9][0-9]*$' <<< "$RUN_TRIALS"; then
             echo "ERROR: run_trials must be a positive integer"
             exit 1
           fi
@@ -669,12 +719,15 @@ jobs:
       # The third path keeps the agent log folder (serve.log,
       # ple-engineering-agent.txt). Those lines are neither in the job log nor
       # in results.json. warn keeps the upload green when the folder is absent.
+      # overwrite: true lets a rerun of this matrix job upload the same stable
+      # name instead of failing because an artifact of that name exists.
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: eval-${{ matrix.task }}
           path: artifacts/
           if-no-files-found: warn
+          overwrite: true
           retention-days: 30
       - uses: actions/upload-artifact@v4
         if: always()
@@ -684,6 +737,7 @@ jobs:
             ${{ runner.temp }}/ple-run/results.json
             ${{ runner.temp }}/ple-run/attempt*/jobs/dev/*/agent/
           if-no-files-found: warn
+          overwrite: true
           retention-days: 30
 
   # ---------------------------------------------------------------------------
@@ -837,7 +891,7 @@ jobs:
           nohup kit/model_proxy/start.sh > /tmp/proxy.log 2>&1 &
           # /health requires the bearer key. The first start installs Python 3.11
           # and litellm, so allow 5 minutes.
-          for i in $(seq 1 150); do
+          for _ in $(seq 1 150); do
             CODE=$(curl -s -o /dev/null -w "%{http_code}" \
               -H "Authorization: Bearer $MODEL_PROXY_KEY" \
               http://localhost:4000/health 2>/dev/null || echo "000")
@@ -848,7 +902,7 @@ jobs:
         env:
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
         run: |
-          for i in $(seq 1 15); do
+          for _ in $(seq 1 15); do
             RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" \
               -H "Authorization: Bearer $MODEL_PROXY_KEY" \
               http://localhost:4000/health 2>/dev/null || echo "000")
@@ -863,11 +917,11 @@ jobs:
       - name: Kit artifacts
         run: |
           cd ${{ env.PLE_DIR }}
-          uv run python -m kit artifacts $GITHUB_WORKSPACE
+          uv run python -m kit artifacts "$GITHUB_WORKSPACE"
       - name: Kit check
         run: |
           cd ${{ env.PLE_DIR }}
-          uv run python -m kit check $GITHUB_WORKSPACE
+          uv run python -m kit check "$GITHUB_WORKSPACE"
         env:
           MODEL_PROXY_URL: http://localhost:4000
           MODEL_PROXY_KEY: ${{ secrets.MODEL_PROXY_KEY }}
