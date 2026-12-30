@@ -75,6 +75,18 @@ No configured runner meets the full requirement, so Gate C cannot run on free
 cloud compute until an allowed runner exists. `max-parallel` sets the number
 of jobs, not the size of a runner.
 
+CircleCI Free is recorded in `config/runners.json` as `circleci-linuxvm-large`
+and is not a GitHub runner label: `runner-check` accepts only GitHub entries,
+and the GitHub workflow does not use it. The CircleCI pricing matrix lists
+Linux VM Large (4 vCPU, 15 GB RAM, 150 GB disk, 20 credits/min) on the Free
+plan. The Free plan also stops a job after 1 hour, while every official dev
+task has a 360-minute time limit. CircleCI therefore fixes only the disk
+problem. It is valid for diagnostics and time-limited experiments, not for an
+official full-budget PLE task. The optional `.circleci/config.yml` runs only
+verification and does not run `eval/run.py`. The repository is not connected
+to CircleCI, and the 400,000-credit open-source allowance is not activated.
+See `CLOUD_RUNNER_AUDIT.md`.
+
 **Gate A — dry-run.** Job green; `submission.yaml`, `serve.py`, `harness.py`,
 `LICENSE`, `requirements.txt` all `OK`; all five secrets `SET`; final line
 `Dry-run: PASSED`. `artifacts/: ABSENT` is expected here. The job now fails when

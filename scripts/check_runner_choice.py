@@ -1,11 +1,14 @@
-"""Check that a requested runner label is a configured, available runner.
+"""Check that a requested GitHub runner label is configured and available.
 
 The workflow input `runner` is free text. A label that no runner carries makes
 a job wait for a runner that never comes, with no error. This check runs in
 the `runner-check` job before the probe and evaluation jobs start. It compares
-the label with `config/runners.json`, which lists only runners that the owner
-confirmed and configured. When no entry matches, the job fails with a clear
-message that lists the configured labels.
+the label with the GitHub entries in `config/runners.json`, which lists only
+runners that the owner confirmed and configured. When no entry matches, the
+job fails with a clear message that lists the configured GitHub labels.
+
+Entries for other platforms (for example CircleCI) are ignored here: a
+CircleCI resource class is not a GitHub `runs-on` label.
 
 Usage:
     python3 scripts/check_runner_choice.py --runner ubuntu-latest
@@ -29,6 +32,11 @@ def load_runners(path: Path) -> list[dict]:
     return runners
 
 
+def github_runners(runners: list[dict]) -> list[dict]:
+    """Return only entries that are GitHub `runs-on` labels."""
+    return [r for r in runners if r.get("platform", "github") == "github"]
+
+
 def find(label: str, runners: list[dict]) -> dict | None:
     for runner in runners:
         if runner.get("label") == label:
@@ -42,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", default=str(DEFAULT_CONFIG))
     args = parser.parse_args(argv)
 
-    runners = load_runners(Path(args.config))
+    runners = github_runners(load_runners(Path(args.config)))
     labels = ", ".join(str(r.get("label")) for r in runners) or "(none)"
     runner = find(args.runner, runners)
 

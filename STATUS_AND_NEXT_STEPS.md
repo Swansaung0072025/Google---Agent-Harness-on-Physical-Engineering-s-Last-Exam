@@ -11,7 +11,7 @@ totals or failure counts.
 
 | Check | Result |
 |-------|--------|
-| `pytest tests/` | 121 passed (local, after `5197947`) |
+| `pytest tests/` | 132 passed (local, after CircleCI expansion) |
 | `python scripts/smoke_local.py` (real server + fake evaluator) | PASS: done frame, deliverable written by the tool loop, logs and usage frames |
 | `submission.yaml` model | `google-cloud/claude-opus-5-5` (valid sponsored id) |
 | `artifacts/` | Not generated (needs Docker + HF_TOKEN) |
@@ -30,6 +30,59 @@ totals or failure counts.
 - Token usage is reported to the evaluator with each successful model call.
 - Deadline handling: wrap-up starts only when less than 240 s remain and the task budget is above 480 s, so a short task is not forced into wrap-up.
 
+## CircleCI Free expansion (after 38fce59)
+
+State: local only. No push, no dispatch, no CircleCI run. Gates did not change.
+
+### Verified CircleCI facts (2026-12-30, official pages)
+
+- Free plan: 30,000 credits/month, 5 active users, 30 concurrent job runs,
+  2 GB storage, 1 GB network. Free-plan matrix lists Linux VM / Remote
+  Docker (x86) Large as available. Price list: Large = 4 vCPU, 15 GB RAM,
+  150 GB disk, 20 credits/min. Configuration reference: Free maximum job
+  runtime is 1 hour.
+- Open source: Free-plan organizations can ask for up to 400,000
+  credits/month (about 80,000 build minutes) on Linux, Arm and Docker.
+  Eligibility rules and activation are not verified. Not activated.
+- Not verified: whether the Free plan needs a payment method; this
+  repository's CircleCI eligibility; actual free-plan credit use.
+
+### New optional CircleCI config
+
+`.circleci/config.yml` runs one `verify` job on the `machine` executor,
+`resource_class: large`, Docker used directly. It does diagnostics, Docker
+daemon check, dependency install, `pytest tests/ -q`, config/workflow
+validation, local smoke test, resource measurement, task classification,
+`sha256sum` integrity check and `store_artifacts`. A `serial-group` stops two
+pipelines from running at once. It does **not** run `eval/run.py`: the 60-min
+Free limit is below the 360-min official task limit, so a shorter run could
+not be an official result. No secrets are used. The GitHub Actions workflow
+is unchanged; `runner-check` accepts only `platform: github` entries.
+`scripts/check_circleci_config.py` enforces these rules.
+
+### Classification with infrastructure and runtime separated
+
+`scripts/classify_tasks.py` now reports infrastructure eligibility (CPU, RAM,
+disk, Docker) and runtime eligibility (runner max job time vs the 360-min
+official task limit). Final status is NOT SUPPORTED when runtime fails.
+
+| Runner | Infra fully | Infra partial | Infra not | Runtime supported | Final fully |
+|---|---|---|---|---|---|
+| `ubuntu-latest` | 0 | 15 | 14 | 29 | 0 |
+| `circleci-linuxvm-large` | 0 | 29 | 0 | 0 | 0 |
+
+On CircleCI the 150 GB disk fits every task, including world tasks. With
+no exact task values, the 4 CPU / 15 GB upper bound fails every task's
+infrastructure, and the 60-min limit fails runtime for all 29. A small task
+with exact values can pass infrastructure but still fails runtime. No task
+is fully supported for an official run on CircleCI Free.
+
+### Model and judge
+
+Still blocked. No free judge or non-billable route for the declared
+`google-cloud/claude-opus-5-5` is verified. A working generation test does
+not show the call is free.
+
 ## Runner eligibility and global queue correction (after 5197947)
 
 ### Runner eligibility (verified)
@@ -45,10 +98,11 @@ totals or failure counts.
   repositories. This is the only confirmed available runner.
 - No self-hosted runner is configured. The cloud-only rule excludes the
   laptop, WSL2 and local Docker. No runner label is invented.
-- `config/runners.json` now lists only `ubuntu-latest` (available and
-  confirmed). The `runner-check` job runs before `probe`, `eval-plan`,
-  `eval-single` and `eval-shard`. It fails with a clear error when the input
-  label is not configured or not available.
+- `config/runners.json` lists `ubuntu-latest` as the only GitHub runner
+  (available and confirmed). A CircleCI entry was added later; see the
+  CircleCI section above. The `runner-check` job runs before `probe`,
+  `eval-plan`, `eval-single` and `eval-shard`. It fails with a clear error
+  when the input label is not a configured GitHub label or not available.
 
 ### Task-aware resource checks
 

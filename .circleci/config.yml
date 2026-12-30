@@ -1,0 +1,134 @@
+# Optional CircleCI Free configuration for the PLE harness.
+#
+# Scope: diagnostics, Docker check, unit tests, config validation, local
+# protocol smoke test, resource measurement and artifact integrity only.
+#
+# It does NOT run the official PLE evaluation. CircleCI Free stops a job after
+# 1 hour, and every official dev task has a 360-minute time limit. A shorter
+# run would be a time-limited experiment, not an official full-budget result.
+#
+# Runs on the default branch only, on the machine executor with the Linux VM
+# `large` class (4 vCPU, 15 GB RAM, 150 GB disk, 20 credits/min). The CircleCI
+# pricing matrix lists this class on the Free plan. No paid class is selected.
+# The serial group stops two pipelines from running at the same time.
+#
+# No credentials are used here. Do not add model, GCP or HF secrets to this
+# config until their cost and eligibility are confirmed.
+
+version: 2.1
+
+jobs:
+  verify:
+    machine:
+      image: default
+      resource_class: large
+    steps:
+      - checkout
+      - run:
+          name: Environment diagnostics
+          command: |
+            mkdir -p /tmp/circleci-results
+            {
+              echo "=== Runner ==="
+              echo "Platform: CircleCI machine executor, resource_class: large"
+              echo "=== CPU ==="
+              nproc
+              echo "=== RAM ==="
+              free -m
+              echo "=== Disk ==="
+              df -h /
+              echo "=== OS ==="
+              uname -a
+              echo "=== Docker ==="
+              docker --version 2>&1 || true
+            } | tee /tmp/circleci-results/environment.txt
+      - run:
+          name: Verify Docker daemon
+          command: |
+            docker info
+            docker run --rm hello-world
+            echo "Docker daemon: PASSED"
+      - run:
+          name: Install dependencies
+          command: |
+            python3 -m venv /tmp/venv
+            /tmp/venv/bin/python -m pip install --quiet --upgrade pip
+            /tmp/venv/bin/python -m pip install --quiet -r requirements.txt pyyaml pytest
+          no_output_timeout: 20m
+      - run:
+          name: Run full unit tests
+          command: |
+            /tmp/venv/bin/python -m pytest tests/ -q 2>&1 | tee /tmp/circleci-results/pytest.txt
+          no_output_timeout: 20m
+      - run:
+          name: Validate workflow and harness configs
+          command: |
+            set -euo pipefail
+            /tmp/venv/bin/python scripts/check_circleci_config.py | tee /tmp/circleci-results/circleci-config.txt
+            /tmp/venv/bin/python scripts/check_runner_choice.py --runner ubuntu-latest
+            /tmp/venv/bin/python scripts/eval_shards.py > /tmp/circleci-results/eval-shards.txt
+            /tmp/venv/bin/python scripts/eval_plan.py --tasks roof-deck-design
+            /tmp/venv/bin/python -c "import yaml; yaml.safe_load(open('.github/workflows/docker-probe.yml', encoding='utf-8')); print('GitHub workflow YAML: OK')"
+      - run:
+          name: Run local protocol smoke test
+          command: |
+            /tmp/venv/bin/python scripts/smoke_local.py 2>&1 | tee /tmp/circleci-results/smoke.txt
+          no_output_timeout: 15m
+      - run:
+          name: Measure resources and classify tasks
+          command: |
+            set -euo pipefail
+            CPUS=$(nproc)
+            RAM_MB=$(free -m | awk '/^Mem:/{print $2}')
+            DOCKER_OK=0
+            if docker info >/dev/null 2>&1; then DOCKER_OK=1; fi
+            DOCKER_ROOT=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || echo /)
+            [ -d "$DOCKER_ROOT" ] || DOCKER_ROOT=/
+            DISK_MB=$(df -m "$DOCKER_ROOT" | awk 'NR==2{print $4}')
+            echo "Measured: cpus=$CPUS ram_mb=$RAM_MB disk_mb=$DISK_MB docker_ok=$DOCKER_OK" \
+              | tee /tmp/circleci-results/measured.txt
+            # This reports the task-aware check and is expected to fail here:
+            # Free-plan circleci-linuxvm-large cannot hold an official run.
+            set +e
+            /tmp/venv/bin/python scripts/check_runner_resources.py \
+              --task roof-deck-design \
+              --cpus "$CPUS" --ram-mb "$RAM_MB" \
+              --disk-mb "$DISK_MB" --docker-ok "$DOCKER_OK" \
+              > /tmp/circleci-results/checks.txt 2>&1
+            echo "CHECK_EXIT=$?" | tee -a /tmp/circleci-results/measured.txt
+            /tmp/venv/bin/python scripts/classify_tasks.py \
+              --runner circleci-linuxvm-large > /tmp/circleci-results/classify-circleci.txt 2>&1
+            /tmp/venv/bin/python scripts/classify_tasks.py \
+              --runner ubuntu-latest > /tmp/circleci-results/classify-github.txt 2>&1
+            set -e
+            echo "Classification written. This job does not run a PLE task."
+      - run:
+          name: Artifact integrity check and safe checkpoint export
+          command: |
+            set -euo pipefail
+            cd "$HOME/project"
+            sha256sum submission.yaml serve.py harness.py taskbridge.py requirements.txt \
+              config/runners.json config/task_resources.json \
+              .circleci/config.yml .github/workflows/docker-probe.yml \
+              > /tmp/circleci-results/SHA256SUMS
+            if [ -d artifacts ]; then
+              find artifacts -type f | sort > /tmp/circleci-results/artifacts-files.txt
+            else
+              echo "artifacts/: ABSENT (no eval run has produced artifacts yet)" \
+                > /tmp/circleci-results/artifacts-files.txt
+            fi
+            tar -czf /tmp/circleci-results/checkpoint.tar.gz \
+              -C /tmp/circleci-results environment.txt measured.txt checks.txt \
+              classify-circleci.txt classify-github.txt
+            ls -la /tmp/circleci-results
+      - store_artifacts:
+          path: /tmp/circleci-results
+          destination: circleci-results
+
+workflows:
+  verify:
+    jobs:
+      # Serial group across the organization: a second pipeline waits instead
+      # of running at the same time.
+      - verify:
+          serial-group: ple-evaluation-pipeline

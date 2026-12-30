@@ -1,18 +1,37 @@
 {
   "schema": 1,
-  "note": "Only confirmed available runners belong here. Add a runner only after the account or repository owner confirms its exact label and resources. Never add an invented label.",
+  "note": "Only confirmed runners belong here. Add a runner only after the account or repository owner confirms its exact label, resources and availability. Never add an invented label. The GitHub workflow runner input accepts only platform github entries.",
   "runners": [
     {
       "label": "ubuntu-latest",
+      "platform": "github",
       "kind": "github-hosted-standard",
       "available": true,
       "cpus": 4,
       "ram_mb": 16384,
       "disk_mb": 14336,
       "docker": true,
+      "max_job_minutes": 360,
       "cost": "USD 0 on public repositories",
       "source": "GitHub Docs, standard GitHub-hosted runners for public repositories",
-      "notes": "Free and unlimited on public repositories. Confirmed labels with the same public specs include ubuntu-24.04 and ubuntu-22.04. This runner does not meet the full PLE requirement of 6 CPUs, 16.25 GB RAM and about 27 GB free disk."
+      "notes": "Free and unlimited on public repositories. Confirmed labels with the same public specs include ubuntu-24.04 and ubuntu-22.04. GitHub stops one hosted job at 360 minutes. This runner does not meet the full PLE requirement of 6 CPUs, 16.25 GB RAM and about 27 GB free disk."
+    },
+    {
+      "label": "circleci-linuxvm-large",
+      "platform": "circleci",
+      "kind": "circleci-machine",
+      "available": true,
+      "repo_enabled": false,
+      "cpus": 4,
+      "ram_mb": 15360,
+      "disk_mb": 153600,
+      "docker": true,
+      "max_job_minutes": 60,
+      "credits_per_minute": 20,
+      "cost": "USD 0 on the Free plan: 30,000 credits/month; open-source projects can ask for up to 400,000 credits/month on Linux, Arm and Docker",
+      "open_source_credits_activated": false,
+      "source": "CircleCI pricing page (2026-12-30): Free plan matrix shows Linux VM / Remote Docker (x86) Large as available; Linux VM docs: large = 4 vCPUs, 15 GB RAM, 150 GB disk; price list: 20 credits/min; configuration reference: Free plan maximum job runtime is 1 hour",
+      "notes": "The resource class and its Free-plan availability are confirmed from official CircleCI pages. This repository is not connected to CircleCI, no CircleCI organization exists for it, and the 400,000 open-source credit allowance is not activated. The 1-hour job limit is below the official 360-minute task limit, so CircleCI cannot run an official full-budget PLE task. No CircleCI job has run yet."
     }
   ]
 }

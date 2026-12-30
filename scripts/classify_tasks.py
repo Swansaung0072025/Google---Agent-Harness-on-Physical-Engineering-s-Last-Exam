@@ -4,17 +4,25 @@ Reads the runner resources from `config/runners.json` and the optional exact
 task values from `config/task_resources.json`. Tasks without exact values are
 checked against the official upper bounds, so the result is conservative.
 
-Classes:
+The result has two separate parts:
 
-- FULLY SUPPORTED: the runner meets every requirement with the values used.
-- PARTIALLY SUPPORTED: disk is enough, but exact task CPU or memory values are
-  not known and the official upper bound does not fit. The task may run if its
-  task.toml asks for fewer CPUs or less memory.
-- NOT SUPPORTED: disk, CPU or RAM fails even with the lowest official task
-  demand, or the runner has no Docker daemon.
+- Infrastructure eligibility: can the runner hold the task container, its
+  serve and egress containers, and the needed disk?
+  - FULLY SUPPORTED: every resource check passes with the values used.
+  - PARTIALLY SUPPORTED: disk is enough, but exact task CPU or memory values
+    are not known and the official upper bound does not fit.
+  - NOT SUPPORTED: disk, CPU or RAM fails even with the lowest official task
+    demand, or the runner has no Docker daemon.
+- Runtime eligibility: can the runner hold the official task time limit?
+  The official dev set gives every task `time_limit_min: 360`. A runner whose
+  maximum job time is below 360 minutes can only run a time-limited
+  experiment, not an official full-budget task.
+
+The final `status` is NOT SUPPORTED when runtime eligibility fails.
 
 Usage:
     python3 scripts/classify_tasks.py --runner ubuntu-latest
+    python3 scripts/classify_tasks.py --runner circleci-linuxvm-large --json
 """
 
 from __future__ import annotations
@@ -27,6 +35,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNERS = ROOT / "config" / "runners.json"
+
+# Every task in the official dev set has this time limit (eval_shards.py).
+OFFICIAL_TASK_MINUTES = 360
 
 
 def _load_resources():
@@ -41,8 +52,27 @@ def _load_resources():
 resources = _load_resources()
 
 
-def classify(runner: dict, catalog: dict[str, dict] | None = None) -> list[dict]:
+def runtime_eligible(runner: dict, task_minutes: int = OFFICIAL_TASK_MINUTES) -> tuple[bool, str]:
+    """Return (eligible, detail) for the official task time limit."""
+    limit = runner.get("max_job_minutes")
+    if limit is None:
+        return False, "runner has no verified maximum job time"
+    if limit >= task_minutes:
+        return True, f"job limit {limit} min >= task limit {task_minutes} min"
+    return (
+        False,
+        f"job limit {limit} min < task limit {task_minutes} min "
+        "(time-limited experiments only)",
+    )
+
+
+def classify(
+    runner: dict,
+    catalog: dict[str, dict] | None = None,
+    task_minutes: int = OFFICIAL_TASK_MINUTES,
+) -> list[dict]:
     tasks = resources._known_tasks()
+    runtime_ok, runtime_detail = runtime_eligible(runner, task_minutes)
     rows = []
     for task, domain, grading in tasks:
         need = resources.task_requirement(task, grading, catalog)
@@ -53,11 +83,12 @@ def classify(runner: dict, catalog: dict[str, dict] | None = None) -> list[dict]
         )
         failed = [c.name for c in checks if not c.ok]
         if not failed:
-            status = "FULLY SUPPORTED"
+            infra_status = "FULLY SUPPORTED"
         elif exact or "Docker" in failed or "Disk" in failed:
-            status = "NOT SUPPORTED"
+            infra_status = "NOT SUPPORTED"
         else:
-            status = "PARTIALLY SUPPORTED"
+            infra_status = "PARTIALLY SUPPORTED"
+        status = infra_status if runtime_ok else "NOT SUPPORTED"
         rows.append(
             {
                 "task": task,
@@ -69,10 +100,21 @@ def classify(runner: dict, catalog: dict[str, dict] | None = None) -> list[dict]
                 "ram_mb": need["ram_mb"],
                 "disk_mb": need["disk_mb"],
                 "failed": failed,
+                "infra_status": infra_status,
+                "runtime_status": "SUPPORTED" if runtime_ok else "NOT SUPPORTED",
+                "runtime_detail": runtime_detail,
+                "official_budget_comparable": runtime_ok,
                 "status": status,
             }
         )
     return rows
+
+
+def _counts(rows: list[dict], key: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        counts[row[key]] = counts.get(row[key], 0) + 1
+    return counts
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -94,18 +136,28 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(rows, indent=2))
         return 0
-    counts: dict[str, int] = {}
-    for row in rows:
-        counts[row["status"]] = counts.get(row["status"], 0) + 1
+    infra = _counts(rows, "infra_status")
+    runtime = _counts(rows, "runtime_status")
+    combined = _counts(rows, "status")
     print(
         f"Runner: {runner['label']} ({runner['cpus']} CPUs, {runner['ram_mb']} MB RAM, "
-        f"{runner['disk_mb']} MB disk)"
+        f"{runner['disk_mb']} MB disk, max job {runner.get('max_job_minutes')} min)"
     )
+    print(f"Runtime: {rows[0]['runtime_detail']}")
     for row in rows:
-        print(f"{row['status']:20} {row['task']} ({row['grading']}) failed={','.join(row['failed']) or 'none'}")
+        print(
+            f"{row['status']:20} {row['task']} ({row['grading']}) "
+            f"infra={row['infra_status']} runtime={row['runtime_status']} "
+            f"failed={','.join(row['failed']) or 'none'}"
+        )
     print("")
     for status in ("FULLY SUPPORTED", "PARTIALLY SUPPORTED", "NOT SUPPORTED"):
-        print(f"{status}: {counts.get(status, 0)}")
+        print(
+            f"{status}: {combined.get(status, 0)} "
+            f"(infrastructure {infra.get(status, 0)})"
+        )
+    for status in ("SUPPORTED", "NOT SUPPORTED"):
+        print(f"Runtime {status}: {runtime.get(status, 0)}")
     return 0
 
 

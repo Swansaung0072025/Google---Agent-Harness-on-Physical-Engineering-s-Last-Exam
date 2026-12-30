@@ -1,0 +1,191 @@
+"""Validate the optional CircleCI configuration for the USD 0 rules.
+
+Checks (each prints PASS or FAIL; exit 1 on any FAIL):
+
+- version is 2.1;
+- at least one job uses the `machine` executor with Docker access;
+- the machine resource class is confirmed on the CircleCI Free plan in
+  `config/runners.json` (for the default runner: `large`, 4 vCPU, 15 GB RAM,
+  150 GB disk, 20 credits/min, 60-minute maximum job time);
+- no paid resource class is selected (only Free-plan classes are allowed);
+- the workflow uses a serial group, so two pipelines do not run at once;
+- no job runs the official PLE evaluation (`eval/run.py`), because the Free
+  plan job limit (1 hour) is below the official 360-minute task limit;
+- results are stored with `store_artifacts`.
+
+Usage:
+    python3 scripts/check_circleci_config.py
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_CONFIG = ROOT / ".circleci" / "config.yml"
+DEFAULT_RUNNERS = ROOT / "config" / "runners.json"
+
+# Linux VM / Remote Docker (x86) classes listed as available on the Free plan
+# in the CircleCI pricing matrix (2026-12-30).
+FREE_PLAN_CLASSES = {"medium", "large"}
+
+
+def load_yaml(path: Path):
+    import yaml
+
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+def free_plan_class_names(runners: list[dict]) -> set[str]:
+    names = set()
+    for runner in runners:
+        label = str(runner.get("label", ""))
+        if runner.get("platform") == "circleci" and label.startswith("circleci-linuxvm-"):
+            names.add(label[len("circleci-linuxvm-"):])
+    return names
+
+
+def validate(config_path: Path = DEFAULT_CONFIG, runners_path: Path = DEFAULT_RUNNERS) -> list[tuple[bool, str]]:
+    config = load_yaml(config_path)
+    runners_cfg = json.loads(runners_path.read_text(encoding="utf-8"))
+    runners = runners_cfg.get("runners", [])
+    circleci = {
+        r["label"]: r for r in runners if r.get("platform") == "circleci"
+    }
+    results: list[tuple[bool, str]] = []
+
+    def check(ok: bool, message: str) -> None:
+        results.append((bool(ok), message))
+
+    check(str(config.get("version")) == "2.1", "CircleCI config version is 2.1")
+
+    jobs = config.get("jobs") or {}
+    machine_jobs = [
+        (name, job)
+        for name, job in jobs.items()
+        if isinstance(job, dict) and isinstance(job.get("machine"), dict)
+    ]
+    check(bool(machine_jobs), "at least one job uses the machine executor")
+
+    allowed = FREE_PLAN_CLASSES & free_plan_class_names(runners)
+    check(
+        "large" in allowed,
+        "Config lists the Linux VM large class for the Free plan (4 vCPU, 15 GB, 150 GB)",
+    )
+    for name, job in machine_jobs:
+        machine = job["machine"]
+        rc = machine.get("resource_class")
+        image = machine.get("image")
+        check(bool(image), f"job '{name}' sets a machine image")
+        check(
+            rc in allowed,
+            f"job '{name}' uses Free-plan machine resource_class '{rc}' (allowed: {sorted(allowed)})",
+        )
+        check(
+            rc in FREE_PLAN_CLASSES,
+            f"job '{name}' does not select a paid resource class",
+        )
+        check(
+            "docker" not in job,
+            f"job '{name}' does not mix the machine executor with a docker executor",
+        )
+    check(bool(machine_jobs) and "docker" not in {k for _, j in machine_jobs for k in j},
+          "machine jobs run Docker directly, not through a separate remote Docker service")
+
+    runner = circleci.get("circleci-linuxvm-large")
+    check(runner is not None, "config/runners.json has circleci-linuxvm-large")
+    if runner:
+        check(
+            (runner.get("cpus"), runner.get("ram_mb"), runner.get("disk_mb"))
+            == (4, 15360, 153600),
+            "CircleCI Linux VM large values: 4 CPU, 15360 MB RAM, 153600 MB disk",
+        )
+        check(
+            runner.get("max_job_minutes") == 60,
+            "CircleCI Free maximum job time is 60 minutes",
+        )
+        check(
+            runner.get("credits_per_minute") == 20,
+            "CircleCI Linux VM large costs 20 credits/min",
+        )
+
+    rendered = config_path.read_text(encoding="utf-8")
+    check("eval/run.py" not in rendered, "config does not run official PLE evaluation")
+    check("harbor==" not in rendered, "config does not install the PLE evaluator")
+
+    workflows = config.get("workflows") or {}
+    serial = False
+    for workflow in workflows.values():
+        if not isinstance(workflow, dict):
+            continue
+        for job in workflow.get("jobs") or []:
+            if not isinstance(job, dict):
+                continue
+            # CircleCI YAML has two shapes: `- job: {serial-group: g}` and
+            # `- job:` with nested `serial-group: g`.
+            if job.get("serial-group"):
+                serial = True
+            for value in job.values():
+                if isinstance(value, dict) and value.get("serial-group"):
+                    serial = True
+    check(serial, "workflow job has a serial-group to prevent overlapping runs")
+
+    steps = [
+        step
+        for _, job in jobs.items()
+        if isinstance(job, dict)
+        for step in (job.get("steps") or [])
+    ]
+    check(
+        any(isinstance(s, dict) and "store_artifacts" in s for s in steps),
+        "results are exported with store_artifacts",
+    )
+    run_text = "\n".join(str(s.get("run", "")) for s in steps if isinstance(s, dict))
+    for needle, label in (
+        ("docker info", "Docker daemon verification step"),
+        ("pytest tests/", "full unit test step"),
+        ("scripts/smoke_local.py", "local protocol smoke test step"),
+        ("scripts/check_circleci_config.py", "CircleCI config validation step"),
+        ("scripts/classify_tasks.py", "resource classification step"),
+        ("sha256sum", "artifact integrity check step"),
+    ):
+        check(needle in run_text, f"config has a {label}")
+
+    for step in steps:
+        if isinstance(step, dict) and "no_output_timeout" in step:
+            value = str(step["no_output_timeout"])
+            check(
+                value.endswith("m") and int(value[:-1]) <= 30,
+                f"no_output_timeout '{value}' is at most 30m and under the 1-hour job limit",
+            )
+
+    all_run_text = "\n".join(
+        str(step["run"]) for step in steps if isinstance(step, dict) and "run" in step
+    )
+    for bad in ("--trials", "time_limit_min"):
+        check(bad not in all_run_text, f"no official evaluation flag '{bad}' in job steps")
+
+    return results
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--config", default=str(DEFAULT_CONFIG))
+    parser.add_argument("--runners", default=str(DEFAULT_RUNNERS))
+    args = parser.parse_args(argv)
+
+    results = validate(Path(args.config), Path(args.runners))
+    failed = 0
+    for ok, message in results:
+        print(f"{'PASS' if ok else 'FAIL'}: {message}")
+        if not ok:
+            failed += 1
+    print(f"CircleCI config validation: {'PASSED' if failed == 0 else 'FAILED'} ({failed} failed)")
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

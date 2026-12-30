@@ -23,13 +23,16 @@ choice = _load()
 
 def test_only_confirmed_free_runner_is_configured():
     data = json.loads(RUNNERS.read_text(encoding="utf-8"))
-    labels = [r["label"] for r in data["runners"]]
+    github = [r for r in data["runners"] if r.get("platform", "github") == "github"]
+    labels = [r["label"] for r in github]
     assert labels == ["ubuntu-latest"]
     runner = data["runners"][0]
+    assert runner["platform"] == "github"
     assert runner["available"] is True
     assert runner["kind"] == "github-hosted-standard"
     assert (runner["cpus"], runner["ram_mb"], runner["disk_mb"]) == (4, 16384, 14336)
     assert runner["docker"] is True
+    assert runner["max_job_minutes"] == 360
     assert "public" in runner["source"]
 
 
@@ -46,6 +49,12 @@ def test_unknown_runner_fails_with_configured_labels(capsys):
     assert "is not configured" in out
     assert "Configured runner labels: ubuntu-latest" in out
     assert "config/runners.json" in out
+
+
+def test_circleci_label_is_not_a_github_runner(capsys):
+    assert choice.main(["--runner", "circleci-linuxvm-large"]) == 1
+    out = capsys.readouterr().out
+    assert "is not configured" in out
 
 
 def test_unavailable_runner_fails(capsys, tmp_path):

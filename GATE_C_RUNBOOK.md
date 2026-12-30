@@ -40,9 +40,12 @@ Do not dispatch this stage until all of these are true.
    selected task (`eval-single`, `eval-shard`). The standard `ubuntu-latest`
    runner (4 CPUs, 16 GB RAM, 14 GB SSD) fails the full-set check: the largest
    PLE task slot needs 6 CPUs and 16.25 GB, and a world task needs about 27 GB
-   of free disk. It is also the only runner in `config/runners.json`, because
-   GitHub larger runners need an organization on Team or Enterprise Cloud and
-   are paid. No runner available under the USD 0 cloud-only rule meets the
+   of free disk. It is also the only GitHub runner in `config/runners.json`,
+   because GitHub larger runners need an organization on Team or Enterprise
+   Cloud and are paid. The CircleCI Free class `circleci-linuxvm-large` is
+   also listed, but it is not a GitHub label (`runner-check` ignores it),
+   stops a job at 1 hour against the 360-minute task limit, and is not
+   connected. No runner available under the USD 0 cloud-only rule meets the
    requirement today. Do not dispatch `eval-single` until a configured runner
    passes the resource check.
 
@@ -50,7 +53,7 @@ Do not dispatch this stage until all of these are true.
 
 First run: one task, one trial. `roof-deck-design` is a `checks` task.
 
-CLI (replace `<configured-runner-label>` with the label of a runner in
+CLI (replace `<configured-runner-label>` with the label of a GitHub runner in
 `config/runners.json` that passed the resource check; today `ubuntu-latest`
 fails it, so this dispatch is blocked until an allowed runner exists):
 ```bash
