@@ -3,7 +3,7 @@ name: ple-engineering-agent
 # The evaluator injects model credentials and base URL at runtime.
 # For local development, set MODEL_PROXY_URL and MODEL_PROXY_KEY to a local
 # proxy that serves the google-cloud models (docs/models.md).
-model_api: google-cloud/claude-opus-5-5
+model_api: google-cloud/gemini-4-neon
 install: >-
   uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt

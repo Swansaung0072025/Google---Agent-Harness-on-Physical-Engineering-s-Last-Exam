@@ -2,7 +2,7 @@
 
 **Repository:** `https://github.com/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam`
 **Commit SHA:** `<FILL IN: git rev-parse HEAD of the submitted commit>`
-**Model:** `google-cloud/claude-opus-5-5` (eligible `google-cloud/<id>` model)
+**Model:** `google-cloud/gemini-4-neon` (eligible `google-cloud/<id>` model)
 
 ---
 
@@ -71,7 +71,7 @@ The model layer reads only `MODEL_BASE_URL`, `MODEL_API_KEY`, `MODEL_NAME`, so t
 
 | Model | Dev score | Measured tasks | Tasks with `kind = ok` |
 |-------|-----------|----------------|------------------------|
-| `google-cloud/claude-opus-5-5` (declared in `submission.yaml`) | `[TBD]` | `[TBD]` | `[TBD]` |
+| `google-cloud/gemini-4-neon` (declared in `submission.yaml`) | `[TBD]` | `[TBD]` | `[TBD]` |
 
 These three values come from `results.json`: the top-level `score`, the count of
 `tasks[].measured` that is true, and the count of `tasks[].kind` that is `"ok"`.

@@ -41,7 +41,7 @@ requirements-dev.txt  dev-only tools: matplotlib for scripts/gen_figures.py
 
 ## Model configuration
 
-`submission.yaml` sets `model_api: google-cloud/claude-opus-5-5`, an eligible
+`submission.yaml` sets `model_api: google-cloud/gemini-4-neon`, an eligible
 `google-cloud/<id>` model. The evaluator injects the model URL and key at run
 time, and `submission.yaml` holds no key. For local development, the comments in
 `submission.yaml` point to the kit's `--model-base-url` override.

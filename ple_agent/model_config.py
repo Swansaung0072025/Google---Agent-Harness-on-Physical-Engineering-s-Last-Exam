@@ -11,16 +11,23 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-# The official model guide: Claude and GLM default to their highest reasoning
-# level (`max`); Gemini, gpt-oss, Gemma and Llama use `high` (Gemini refuses
-# `max`). REASONING_EFFORT overrides this choice.
+# Official default reasoning effort per model (docs/models.md):
+# - `max` for Claude and GLM
+# - `xhigh` for Gemini 4 Neon, Gemini 4 Hydrogen, and Gemini Helium
+# - `high` for the other Gemini models, gpt-oss, Gemma and Llama
+# REASONING_EFFORT overrides this choice.
 MAX_EFFORT_MODELS = ("claude", "glm")
+XHIGH_EFFORT_MODELS = ("gemini-4-neon", "gemini-4-hydrogen", "gemini-helium")
 
 
 def default_reasoning_effort(model_name: str) -> str:
     """Return the official default reasoning effort for a model name."""
     lower = (model_name or "").lower()
-    return "max" if any(name in lower for name in MAX_EFFORT_MODELS) else "high"
+    if any(name in lower for name in MAX_EFFORT_MODELS):
+        return "max"
+    if any(name in lower for name in XHIGH_EFFORT_MODELS):
+        return "xhigh"
+    return "high"
 
 
 @dataclass

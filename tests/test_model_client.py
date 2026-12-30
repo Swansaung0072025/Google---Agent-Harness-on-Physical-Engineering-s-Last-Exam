@@ -83,6 +83,15 @@ def test_model_config_default_effort_follows_model_and_env_override(monkeypatch)
     monkeypatch.setenv("MODEL_NAME", "glm-5.2")
     assert load_model_config().reasoning_effort == "max"
 
+    monkeypatch.setenv("MODEL_NAME", "gemini-4-neon")
+    assert load_model_config().reasoning_effort == "xhigh"
+
+    monkeypatch.setenv("MODEL_NAME", "gemini-4-hydrogen")
+    assert load_model_config().reasoning_effort == "xhigh"
+
+    monkeypatch.setenv("MODEL_NAME", "gemini-helium")
+    assert load_model_config().reasoning_effort == "xhigh"
+
     monkeypatch.setenv("MODEL_NAME", "gemini-3.8-flash")
     assert load_model_config().reasoning_effort == "high"
 
