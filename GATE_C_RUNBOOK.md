@@ -6,7 +6,7 @@ the evidence that declares Gate C passed. It uses only facts in this repository:
 `scripts/merge_manifest.py`, `scripts/check_artifact_coverage.py` and
 `scripts/gen_figures.py`.
 
-State at `99e86a8`: Gate A is PASSED. Gate B is BLOCKED. Gate C is NOT RUN.
+State at `5197947`: Gate A is PASSED. Gate B is BLOCKED. Gate C is NOT RUN.
 No `results.json`, no score and no `artifacts/` exist. Do not fill a score into
 any document until the run below produces it.
 
@@ -21,36 +21,49 @@ Do not dispatch this stage until all of these are true.
    `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT`, `GCP_PROJECT_ID`.
    The `eval-single` job checks the same five secrets and prints
    `All required credentials: SET`.
-2. The workflow at the chosen ref is `be23225` or later, so the import step
-   merges the manifest and `eval-shard` runs a bounded matrix.
-3. The concurrency group is keyed by stage and target
-   (`ple-eval-<stage>-<task_id>-<shard_tasks>`), with `cancel-in-progress:
-   false`. A run for another task does not cancel or wait on this one. A
-   second dispatch of the same target waits, and replaces only an older
-   pending run of that same target.
+2. The workflow at the chosen ref is `5197947` or later, so the import step
+   merges the manifest, `eval-shard` runs a bounded matrix, each task has a
+   job-level lock, and the probe checks runner resources.
+3. Concurrency: each evaluation job locks one task with the group
+   `ple-task-<task>`, with `cancel-in-progress: false` and `queue: max`.
+   `eval-single` uses `inputs.task_id`; each `eval-shard` matrix job uses
+   `matrix.task`. The two stages share the same lock for the same task, and
+   two different batches that include the same task share it too. Up to 100
+   pending jobs wait in a group instead of replacing older pending jobs. There
+   is no workflow-level group, because a key that includes `shard_tasks` would
+   give overlapping batches different keys. A run for another task does not
+   cancel or wait on this one.
+4. The chosen runner passed stage `probe` (`Runner feasibility: PASSED`). The
+   standard `ubuntu-latest` runner (4 CPUs, 16 GB RAM, 14 GB SSD) fails the
+   check: the largest PLE task slot needs 6 CPUs and 16.25 GB, and a world
+   task needs about 27 GB of free disk. Pass `-f runner=<label>` with a larger
+   runner (8 CPUs, 32 GB RAM, 300 GB SSD) or another authorized environment.
 
 ## 2. Exact dispatch
 
 First run: one task, one trial. `roof-deck-design` is a `checks` task.
 
-CLI:
+CLI (replace `<larger-runner-label>` with the label of a runner that passed
+`probe`; the default `ubuntu-latest` fails the resource check):
 ```bash
 gh workflow run docker-probe.yml \
   --repo Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam \
   --ref freebuff/bda7454b495014e27397c24a \
   -f stage=eval-single \
   -f task_id=roof-deck-design \
-  -f run_trials=1
+  -f run_trials=1 \
+  -f runner=<larger-runner-label>
 ```
 
 Actions UI: Actions -> "PLE Evaluation Pipeline" -> Run workflow -> Branch
 `freebuff/bda7454b495014e27397c24a` -> stage `eval-single` -> task_id
-`roof-deck-design` -> run_trials `1` -> shard_tasks and source_run_id empty.
+`roof-deck-design` -> run_trials `1` -> runner `<larger-runner-label>` ->
+shard_tasks and source_run_id empty.
 
 API:
 ```
 POST /repos/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam/actions/workflows/docker-probe.yml/dispatches
-{"ref":"freebuff/bda7454b495014e27397c24a","inputs":{"stage":"eval-single","task_id":"roof-deck-design","run_trials":"1"}}
+{"ref":"freebuff/bda7454b495014e27397c24a","inputs":{"stage":"eval-single","task_id":"roof-deck-design","run_trials":"1","runner":"<larger-runner-label>"}}
 ```
 
 The job timeout is 340 minutes. The agent budget is 19200 s (320 minutes) from
@@ -165,14 +178,22 @@ gh workflow run docker-probe.yml \
   --ref freebuff/bda7454b495014e27397c24a \
   -f stage=eval-shard \
   -f run_trials=1 \
-  -f shard_tasks=<28 task ids, comma-separated>
+  -f shard_tasks=<28 task ids, comma-separated> \
+  -f runner=<larger-runner-label>
 ```
 
-One run is one job per task through a matrix, at most 4 tasks at once
-(`max-parallel: 4`), and `fail-fast: false` so one failed task does not cancel
-the others. The `eval-plan` job stops an empty list, a repeated id or an id
-that is not a dev task before any task job starts. Each task uploads its own
-`eval-<task>` and `eval-<task>-logs` artifacts, named from the matrix task.
+One run is one job per task through a matrix, at most 4 jobs at once
+(`max-parallel: 4`), each on its own runner. `fail-fast: false` means one
+failed task does not cancel the others. Each matrix job holds the task lock
+`ple-task-<task>` shared with `eval-single` and other batches; `queue: max`
+keeps up to 100 pending jobs instead of replacing them, so an overlapping
+task waits for its turn and is not skipped. The `eval-plan` job stops an empty
+list, a repeated id or an id that is not a dev task before any task job
+starts. Each task uploads its own `eval-<task>` and `eval-<task>-logs`
+artifacts, named from the matrix task, with `overwrite: true` so a rerun of
+the job replaces the same artifact instead of failing on a name conflict.
+`max-parallel` controls the job count, not runner CPU, RAM or disk; use a
+runner that passed `probe`.
 Do not edit the dev set to make the check pass.
 
 Note: `submission-check` imports artifacts into its own checkout, and `kit
@@ -211,19 +232,22 @@ manifest entry are the Gate C import evidence.
 
 ## 10. Offline regrading
 
-The official `eval/run.py` is the only grader. To regrade the exported
-artifacts without new model calls, use the official regrade option of
-`eval/run.py` from the cloned `google-research/ple` repository.
-
-`TOP1_STRATEGY.md` names `eval/run.py --artifacts` for this. That flag is not
-checked here: the official repository is not in this VM and the web was not
-reachable at `99e86a8`. Confirm it before use:
+The official `eval/run.py` is the only grader. Verified against
+`google-research/ple` at commit `40357c9`: `--artifacts` is a supported
+option. From the cloned repository:
 
 ```bash
-cd /tmp/ple && uv run python eval/run.py --help
+uv run python eval/run.py --artifacts <submission dir>
 ```
 
-Do not invent a flag, and do not write a local grader that changes scores.
+This grades the entry's committed `artifacts/` the way the server does. The
+harness does not run, even for checks tasks. `rubric` and `checks-judge`
+tasks still call the judge, so it needs Docker and the judge settings from
+`eval/README.md` (`JUDGE_*` or `MODEL_PROXY_*`). It writes a new run folder
+named `runs/<name>-artifacts-<time>/` and prints `your run scored X` beside a
+new score when `manifest.json` recorded a previous score. It is not a way to
+estimate a score without a grader. Do not write a local grader that changes
+scores.
 
 ## 11. Score and cost records
 

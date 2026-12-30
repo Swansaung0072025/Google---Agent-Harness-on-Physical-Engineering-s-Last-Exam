@@ -179,8 +179,8 @@ principalSet://iam.googleapis.com/projects/<POOL_PROJECT_NUMBER>/locations/globa
 ## Step 4 — run Gate B again
 
 Dispatch `docker-probe.yml` with stage `pre-baseline` on the branch, then read
-all three job logs. The workflow file last changed at `de0d9da`; `99e86a8`
-changed docs only. Gate B passes only when one run prints:
+all three job logs. The workflow file last changed at `5197947`; the run log
+prints the exact commit. Gate B passes only when one run prints:
 
 ```
 GCP auth: PASSED

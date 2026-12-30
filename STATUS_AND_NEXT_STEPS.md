@@ -11,7 +11,7 @@ totals or failure counts.
 
 | Check | Result |
 |-------|--------|
-| `pytest tests/` | 97 passed at `be23225` |
+| `pytest tests/` | 107 passed at `5197947` |
 | `python scripts/smoke_local.py` (real server + fake evaluator) | PASS: done frame, deliverable written by the tool loop, logs and usage frames |
 | `submission.yaml` model | `google-cloud/claude-opus-5-5` (valid sponsored id) |
 | `artifacts/` | Not generated (needs Docker + HF_TOKEN) |
@@ -29,6 +29,90 @@ totals or failure counts.
 - MCP traffic uses bytes bodies and accepts JSON or server-sent events.
 - Token usage is reported to the evaluator with each successful model call.
 - Deadline handling: wrap-up starts only when less than 240 s remain and the task budget is above 480 s, so a short task is not forced into wrap-up.
+
+## Pre-evaluation audit at 5197947
+
+### Per-task concurrency
+
+The workflow has no workflow-level concurrency group. A group keyed by
+`shard_tasks` gave overlapping batches different keys, so two batches that
+share a task could run it at the same time; the same applied to `eval-single`
+against `eval-shard`.
+
+Each evaluation job now has a job-level lock:
+
+- `eval-single`: group `ple-task-${{ github.event.inputs.task_id }}`.
+- `eval-shard`: group `ple-task-${{ matrix.task }}` (evaluated per matrix job).
+- Both use `cancel-in-progress: false` and `queue: max`.
+
+The lock is the same string for both stages and for any batch that contains
+the task. Two overlapping batches, an `eval-single` and an `eval-shard`, and
+two full-set dispatches all queue on the shared task instead of running it
+twice. `queue: max` holds up to 100 pending jobs per group; the default
+`single` queue replaces the older pending job, so it could silently skip a
+task. `fail-fast: false` keeps other matrix jobs running when one fails.
+`overwrite: true` on the eval artifact uploads lets a rerun replace the stable
+per-task artifact name instead of failing on a name conflict.
+
+Tests: `tests/test_workflow_concurrency.py` renders the lock expressions for a
+single run, overlapping batches and two full-set dispatches. It checks that
+the shared task maps to one group, that all 29 tasks have distinct groups,
+and that `queue: max`, `fail-fast: false` and `overwrite: true` are set. No
+dispatch has run since this change, so live GitHub queue behavior has no run
+evidence yet.
+
+### Runner feasibility
+
+Official requirements from `google-research/ple` at `40357c9`
+(`eval/README.md`):
+
+- A task container uses 2 to 4 CPUs and 4 to 12 GB of memory, plus 2 CPUs and
+  4.25 GB for serve and egress. The largest dev task slot is 6 CPUs and
+  16.25 GB.
+- About 10 GB of free disk is needed for base images, plus room for world
+  images (12 rubric tasks, about 17 GB each). One eval job runs one task, so
+  it needs about 27 GB of free disk.
+
+GitHub-hosted runner specs (GitHub docs): `ubuntu-latest` has 4 CPUs, 16 GB
+RAM and a 14 GB SSD. It fails all three checks. The GitHub-hosted 8-vCPU
+larger runner has 8 CPUs, 32 GB RAM and a 300 GB SSD and passes all three.
+`max-parallel: 4` sets the number of jobs; it does not add resources to a
+runner.
+
+The `probe` stage now measures CPU, RAM, free disk on the Docker root and
+Docker daemon availability, writes `probe-results/checks.txt`, and fails with
+`Runner feasibility: INSUFFICIENT` when the runner is too small. The workflow input `runner` (default `ubuntu-latest`) selects the runner for
+`probe`, `eval-single` and `eval-shard`.
+
+The probe has NOT RUN on GitHub yet, so actual runner values are unmeasured.
+Do not start a full-set dispatch before `probe` passes on the chosen runner.
+The script is tested locally with the documented standard and larger runner
+values (`tests/test_runner_resources.py`).
+
+### Static validation
+
+- actionlint 1.7.12 with shellcheck 0.12.0 reports 0 errors on
+  `.github/workflows/docker-probe.yml` with one targeted ignore:
+  `unexpected key "queue" for "concurrency" section`. GitHub documents
+  `queue: max`, but actionlint 1.7.12 does not list the key yet.
+- All 44 `run:` blocks pass `bash -n`.
+- Shellcheck issues in existing steps are fixed: `echo | grep -q` under
+  `pipefail` now uses here-strings, unused loop counters are `_`, and
+  `$GITHUB_WORKSPACE` is quoted.
+- `git diff --check` passes.
+
+### Official documentation corrected
+
+Verified from `google-research/ple` at `40357c9`:
+
+- `docs/models.md` lists 12 Google-sponsored models, not 11. `AGENTS.md` now
+  says 12.
+- `uv run python eval/run.py --artifacts <submission dir>` is a supported
+  offline artifact grader. The harness does not run; rubric and checks-judge
+  tasks still call the judge. `TOP1_STRATEGY.md` and `GATE_C_RUNBOOK.md` now
+  give the exact command.
+
+Gate statuses did not change: Gate A PASSED, Gate B BLOCKED, Gate C NOT RUN.
 
 ## Artifact manifest merge in submission-check (commit de0d9da)
 

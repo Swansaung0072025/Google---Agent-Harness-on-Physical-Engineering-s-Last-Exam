@@ -8,7 +8,7 @@ Maximize mean score across the 29 public dev tasks and 56 hidden test tasks. Sco
 
 1. Get real evidence. Run Gate A, Gate B, then Gate C on one dev task. Without a score, no optimization is grounded.
 2. Fix the first real failure mode shown by Gate C logs and results.json.
-3. Generate artifacts for all 29 dev tasks and run `kit artifacts` and `eval/run.py --artifacts`.
+3. Generate artifacts for all 29 dev tasks and run `kit artifacts` and `uv run python eval/run.py --artifacts <entry>` (verified offline artifact grading at google-research/ple 40357c9; needs Docker and judge settings).
 4. Fill writeup `[TBD]` fields from real results only.
 5. Submit one commit with harness and artifacts together.
 
