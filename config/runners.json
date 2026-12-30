@@ -14,7 +14,7 @@
       "max_job_minutes": 360,
       "cost": "USD 0 on public repositories",
       "source": "GitHub Docs, standard GitHub-hosted runners for public repositories",
-      "notes": "Free and unlimited on public repositories. Confirmed labels with the same public specs include ubuntu-24.04 and ubuntu-22.04. GitHub stops one hosted job at 360 minutes. This runner does not meet the full PLE requirement of 6 CPUs, 16.25 GB RAM and about 27 GB free disk."
+      "notes": "Free and unlimited on public repositories. Confirmed labels with the same public specs include ubuntu-24.04 and ubuntu-22.04. GitHub stops one hosted job at 360 minutes. Published spec: 4 CPUs, 16 GB RAM, 14 GB SSD. Measured on 2026-12-30 (run 52761517655): 4 CPUs, 15700 MB RAM, 91427 MB free before cleanup (122970 MB after reclaiming ~31543 MB), Docker available. Disk is ample; CPU (4<6) and RAM (15.7<16.25 GB) remain below the PLE slot. This runner does not meet the full PLE requirement."
     },
     {
       "label": "circleci-linuxvm-large",
