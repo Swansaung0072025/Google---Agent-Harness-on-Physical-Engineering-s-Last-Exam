@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "runner": "ubuntu-latest",
+  "measured_resources": {
+    "cpus": 4,
+    "ram_mb": 15700,
+    "disk_mb": 122970,
+    "docker": true
+  },
+  "dataset_revision": "a10b6d1b56534e2b029615b9df903e13d0a20ad7",
+  "task_resources_source": "config/task_resources.json",
+  "batch_1": [
+    "data-center-site-model",
+    "data-hall-mep-routing",
+    "data-hall-mep-routing-offset"
+  ],
+  "batch_2": [
+    "fire-test-validation-memo",
+    "landscape-sheet-revision",
+    "engineers-estimate-check",
+    "footing-settlement-verification",
+    "fire-solve-convergence",
+    "les-mesh-resolution",
+    "fill-compaction-acceptance",
+    "shoring-design-verification",
+    "emergency-spillway-check"
+  ],
+  "all_eligible": [
+    "data-center-site-model",
+    "data-hall-mep-routing",
+    "data-hall-mep-routing-offset",
+    "fire-test-validation-memo",
+    "landscape-sheet-revision",
+    "engineers-estimate-check",
+    "footing-settlement-verification",
+    "fire-solve-convergence",
+    "les-mesh-resolution",
+    "fill-compaction-acceptance",
+    "shoring-design-verification",
+    "emergency-spillway-check"
+  ],
+  "excluded_reason": "17 tasks require 6 CPUs (4 task + 2 serve) but runner has 4",
+  "workflow_stage": "eval-shard",
+  "trials": 1,
+  "agent_budget_min": 320,
+  "job_limit_min": 340
+}
