@@ -78,6 +78,14 @@ MAX_REPAIR_ROUNDS = 2          # extra turns when required outputs are missing
 MAX_CONTEXT_CHARS = 400_000    # compact the transcript above this size
 READ_SIZE_LIMIT = 10 << 20     # single read_file limit in the protocol
 BASELINE_READ_TIMEOUT = 60
+# A revision token must start at a word boundary (start or non-alphanumeric) and
+# end at a non-alphanumeric character. This stops words such as "survey" or
+# "revised" from matching the single-letter "v" or "rev".
+REVISION_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:revision|rev|v)[\s_-]*"
+    r"([0-9]+(?:\.[0-9]+)*|[A-Za-z])(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -306,6 +314,7 @@ class EngineeringOrchestrator:
         extracted_files = 0
         unreadable = 0
         for entry in self.inventory:
+            self._register_revision(entry)
             if entry["extracted"] or used_chars >= budget_chars:
                 continue
             if Path(entry["path"]).suffix.lower() not in readable:
@@ -336,27 +345,25 @@ class EngineeringOrchestrator:
             )
             extracted_files += 1
 
-            # Register document revisions for revision intelligence (Task 14).
-            try:
-                m = re.search(
-                    r"(?:rev|revision|v)\s*[-_]?\s*([A-Za-z0-9.]+)",
-                    entry["rel"], re.IGNORECASE,
-                )
-                if m:
-                    label = m.group(1)
-                    self.revision_intel.register_revision(
-                        file_path=entry["path"],
-                        revision_label=label,
-                        is_latest=("latest" in entry["rel"].lower()
-                                   or "final" in entry["rel"].lower()),
-                    )
-            except Exception:  # noqa: BLE001
-                pass
-
         await self.session.log(
             f"Evidence extraction: {extracted_files} file(s) read, {unreadable} unreadable"
         )
         return evidence
+
+    def _register_revision(self, entry: dict[str, Any]) -> None:
+        """Register a revision token from a file name, if one is present."""
+        rel = str(entry.get("rel") or "")
+        path = str(entry.get("path") or "")
+        if not rel or not path:
+            return
+        match = REVISION_RE.search(rel)
+        if match:
+            lower = rel.lower()
+            self.revision_intel.register_revision(
+                file_path=path,
+                revision_label=match.group(1),
+                is_latest=("latest" in lower or "final" in lower),
+            )
 
     async def _read_bytes(self, path: str) -> bytes | None:
         """Read a file from the task container; None when it cannot be read."""

@@ -291,7 +291,34 @@ def test_phase3_registers_every_revision_and_hides_names(tmp_path):
 
     assert len(evidence) == 2
     assert {r.file_path for r in orchestrator.revision_intel.revisions} == {first, second}
+    assert {r.revision_label for r in orchestrator.revision_intel.revisions} == {"1", "2"}
     joined_logs = "\n".join(session.logs)
     assert "spec_rev1.txt" not in joined_logs
     assert "spec_rev2.txt" not in joined_logs
     assert "Evidence extraction: 2 file(s) read, 0 unreadable" in joined_logs
+
+
+def test_phase3_registers_revisions_for_skipped_files_without_false_positives(tmp_path):
+    (tmp_path / "survey.dwg").write_text("dwg placeholder\n")
+    (tmp_path / "drawing_revB.dxf").write_text("dxf placeholder\n")
+    (tmp_path / "spec_rev3.txt").write_text("third revision text\n")
+    session = LocalSession(tmp_path)
+    orchestrator = EngineeringOrchestrator(model="scripted", session=session)
+    first = str(tmp_path / "survey.dwg")
+    second = str(tmp_path / "drawing_revB.dxf")
+    third = str(tmp_path / "spec_rev3.txt")
+    orchestrator.inventory = [
+        {"path": first, "rel": "survey.dwg", "size": 16,
+         "type": "cad", "relevance": "unknown", "extracted": False},
+        {"path": second, "rel": "drawing_revB.dxf", "size": 16,
+         "type": "cad", "relevance": "unknown", "extracted": False},
+        {"path": third, "rel": "spec_rev3.txt", "size": 21,
+         "type": "text", "relevance": "unknown", "extracted": False},
+    ]
+
+    evidence = asyncio.run(orchestrator._phase3_evidence())
+
+    revisions = {r.file_path: r.revision_label for r in orchestrator.revision_intel.revisions}
+    assert revisions == {second: "B", third: "3"}
+    assert first not in revisions, "survey.dwg must not match the v token"
+    assert list(evidence) == ["spec_rev3.txt"]

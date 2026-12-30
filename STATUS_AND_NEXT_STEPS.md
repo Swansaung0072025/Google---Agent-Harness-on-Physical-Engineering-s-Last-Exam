@@ -32,12 +32,16 @@ totals or failure counts.
   Claude and GLM, `high` for the other models. `submission.yaml` no longer
   forces `high`, so the declared Claude Opus 5.5 runs at `max` unless
   `REASONING_EFFORT` overrides it.
-- `_phase3_evidence` now registers a revision for every extracted file. The
-  block was outside the loop and registered only the last file.
-- Tests: 144 passed locally (6 new tests). Official `kit validate` on this
-  repo: `ok: ple-engineering-agent, google-cloud/claude-opus-5-5 (Claude Opus
-  5.5); egress none`. Local smoke test and CircleCI validator pass. No model
-  call and no real evaluation were run.
+- `_phase3_evidence` now registers a revision from every project file name
+  that has a revision token, before any read or extraction skip. The old
+  block was outside the loop and registered only the last extracted file. The
+  revision pattern is now word-bounded, so `survey.pdf` no longer matches the
+  letter `v`.
+- Tests: 145 passed locally (6 new tests in 4a5f8fb plus 1 in the review fix).
+  Official `kit validate` on this repo: `ok: ple-engineering-agent,
+  google-cloud/claude-opus-5-5 (Claude Opus 5.5); egress none`. Local smoke
+  test and CircleCI validator pass. No model call and no real evaluation were
+  run.
 
 ## What changed in the harness
 

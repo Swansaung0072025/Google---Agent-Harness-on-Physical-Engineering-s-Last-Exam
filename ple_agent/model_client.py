@@ -184,8 +184,8 @@ def _marked_for_cache(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     Claude caches a prompt prefix only where the request marks it. This follows
     the official sample harness: mark the first message and the newest message
     with `cache_control` (2 of Claude's 4 breakpoints). The stored conversation
-    is not changed, so each call marks its own newest message. Other providers
-    cache automatically and get the original list unchanged.
+    is not changed, so each call marks its own newest message. The caller uses
+    this only for Claude models; other providers cache automatically.
     """
     out = list(messages)
     if not out:
