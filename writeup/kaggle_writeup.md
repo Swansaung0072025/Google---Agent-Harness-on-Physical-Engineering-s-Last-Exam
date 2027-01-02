@@ -39,7 +39,7 @@ The harness has no switch to disable one control, so a true ablation needs a cod
 
 ## 2. Architecture & Reasoning (25 pts)
 
-Figure 2: `writeup/figures/architecture.svg`. It shows the parts of the harness and the data between them.
+Figure 2: `writeup/figures/architecture.svg` (PNG copy: `architecture.png`). It shows the parts of the harness and the data between them.
 
 - **Control loop:** 8 phases: understand, inventory, evidence, plan, execute, deliverables, verify, finalize.
 - **Tools:** `bash`, `read_file` and `write_file` over the evaluator protocol (base64 over WebSocket), plus any MCP tools a task declares. PDFs parse with PyPDF2; workbooks with openpyxl, including named ranges and row numbers.
@@ -66,7 +66,7 @@ Figure 3 (score vs cost): NOT RUN. `results.json` would give the mean score, mea
 ## 5. Reproducibility (15 pts)
 
 - **`uv run python -m kit check` and `uv run python -m kit artifacts`: NOT RUN here.** This build machine has no Docker, no gated dataset token and no `kit` package in this repo, and `uv run python -m kit check` fails at the hatchling build step. The submission SHA is not claimed to pass them.
-- **What we did verify here (145 tests and the smoke test):** `pytest tests/` passed 145 tests, including an end-to-end loop test with a scripted model and a local directory standing in for the task container. `python scripts/smoke_local.py` started `serve.py`, connected a fake evaluator over WebSocket, received `done`, and confirmed the tool loop wrote the deliverable, plus progress logs and token usage frames.
+- **What we did verify here (145 tests and the smoke test):** `pytest tests/` passed 145 tests, including an end-to-end loop test with a scripted model and a local directory standing in for the task container. `python scripts/smoke_local.py` started `serve.py`, connected a fake evaluator over WebSocket, received `done`, and confirmed the tool loop wrote the deliverable, plus progress logs and token usage frames. `writeup/figures/evidence_verified.png` shows this real output from Jan 2, 2027.
 - **For judges reviewing the repo:** `STATUS_AND_NEXT_STEPS.md` lists verified facts and blockers. `GATE_C_RUNBOOK.md` gives the exact run commands, the log lines to look for, and the manifest and coverage rules. `config/eligible_tasks.json` lists the 12 dev tasks that fit an `ubuntu-latest` runner (the other 17 need 6 CPUs). `config/task_resources.json` lists the CPU and memory for all 29 tasks. There is no `artifacts/` directory and no `results.json`, because no eval run happened.
 - **Rerun path:** install the gated dataset, start the model endpoint, run `eval/run.py` (or dispatch the `eval-shard` workflow with the 12 eligible task IDs), then `scripts/gen_figures.py`. Every NOT RUN cell above fills from that `results.json`.
 
@@ -78,9 +78,13 @@ Figure 3 (score vs cost): NOT RUN. `results.json` would give the mean score, mea
 
 **Submission Track:** Main Track
 
-**Card / Thumbnail (560 x 280):** upload `writeup/figures/cover.png` (currently 1185 x 660; crop to 2:1 in the editor).
+**Card / Thumbnail (560 x 280):** upload `writeup/figures/cover.png` (1120 x 560, 2:1).
 
-**Media gallery:** upload `writeup/figures/architecture.svg`, or export it to PNG first.
+**Media gallery (upload in this order):**
+1. `writeup/figures/architecture.png` (also `architecture.svg`)
+2. `writeup/figures/evidence_verified.png`
+3. `writeup/figures/status_verified_vs_not_run.png`
+4. Video: upload `writeup/media/harness_walkthrough.mp4` (28 s, 1280 x 720) to YouTube, then add the YouTube link to the gallery.
 
 **Project links:**
 - Code: https://github.com/Swansaung0072025/Google---Agent-Harness-on-Physical-Engineering-s-Last-Exam/tree/freebuff/bda7454b495014e27397c24a
